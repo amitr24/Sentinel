@@ -10,7 +10,12 @@ binary assets remain metadata-only.
 
 Source writes require a separately authenticated acceptance and gateway authorization. Path
 traversal, symlinks, digest drift, commit drift, scope expansion, expired approval, rejected/deferred
-proposals, and disabled writes fail closed.
+proposals, altered patch content, and disabled writes fail closed. Fixes are written only to a copy
+of the scanned files. A `.env` file or approval ledger inside the scanned repository is never trusted.
+
+The local approval ledger (`~/.sentinel/approvals.jsonl`) records the operating-system account name.
+It is not signed, so anyone who can write to that account's files can add an approval, and the same
+person can approve and apply.
 
 The local memory store and development identity headers are not production controls. Production
 must use PostgreSQL RLS, OIDC/session authentication, a secret manager, encrypted object storage,

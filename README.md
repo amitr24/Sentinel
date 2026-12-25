@@ -22,8 +22,8 @@ python -m venv .venv
 ```
 
 Without `--model`, the `scan` command performs Phase 0 and Module I without executing analyzed code. Modules II
-and III require a configured Deep Agents runtime. Source writes stay disabled unless the
-independently tested write gateway is deliberately enabled.
+and III require a configured Deep Agents runtime. Source writes stay disabled unless
+`ENABLE_SOURCE_WRITES=true` is set (see [Applying an approved fix](#applying-an-approved-fix)).
 
 For an OpenAI-backed scan, copy `.env.example` to `.env` and set `OPENAI_API_KEY`.
 The CLI loads `.env` from the current directory and preserves existing environment variables.
@@ -40,6 +40,29 @@ The catalog includes alternate terms, extended descriptions, consequences, detec
 platforms, and mapping notes where supplied by MITRE. Agents must assess applicability against
 repository evidence. The candidate limit bounds this run's scope, and coverage gaps appear in
 the report.
+
+## Applying an approved fix
+
+Module III proposals describe a fix in words. You supply the patch as a unified diff, approve that
+exact patch, and apply it to a copy of the scanned files:
+
+```powershell
+sentinel scan C:\code\shop --through module3 --model openai:gpt-5.6-luna --output scan.json
+sentinel approve scan.json --proposal <proposal-id> --patch fix.diff
+$env:ENABLE_SOURCE_WRITES = "true"
+sentinel apply scan.json --proposal <proposal-id> --patch fix.diff --model openai:gpt-5.6-luna
+```
+
+`approve` shows the diff and records your decision after you type `yes`. It expires after 24 hours
+(`--expires-hours`); `--decision reject` or `defer` replaces an earlier acceptance. `apply` stops if
+the setting is off, the latest decision is not an unexpired acceptance of this exact patch, or any
+scanned file has changed. Keep the scan output outside the scanned folder so it is not itself scanned.
+
+The scanned repository is never modified. Each run writes `fix.patch`, the patched copy, the Module II
+re-review (`recheck.json`), and `post_remediation_assessment.json` to a new folder under
+`~/.sentinel/fixes`. The exit code is 0 only when every finding the proposal addresses is
+`resolved_in_patch`, 3 when the patch was applied but some finding was not, and 1 when refused.
+A patch can only edit existing UTF-8 files that the proposal allows.
 
 ## Scan profiles and models
 

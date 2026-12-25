@@ -132,6 +132,13 @@ predicted until a patch is implemented and Module II runs again. Accept/reject/d
 hard constraints.
 
 An acceptance event binds proposal digest/version, actor role, repository, base commit, exact paths,
-operations, and expiry. The write gateway repeats all checks and is disabled unless
+operations, patch digest, and expiry. The write gateway repeats all checks and is disabled unless
 `ENABLE_SOURCE_WRITES=true`. A draft branch or PR is not a deployed resolution.
+
+`sentinel approve` and `sentinel apply` (`fixes.py`) are the only callers of the gateway. `apply`
+verifies every scanned file against its scanned hash, patches a copy, extracts a new snapshot, and
+carries each original Module I hypothesis to it for a new Module II review, so every result maps to
+exactly one original finding. The recheck snapshot uses parser-observed edges rather than a new
+agent-built graph. It covers the proposal's findings and other reviewed findings in the changed
+files; it does not search for new weaknesses.
 

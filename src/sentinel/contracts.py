@@ -547,6 +547,8 @@ class ApprovalScope(FrozenModel):
     paths: tuple[str, ...]
     permitted_operations: tuple[Literal["patch_files", "run_tests", "open_draft_pr"], ...]
     expires_at: datetime
+    # Digest of the exact reviewed patch. Without it the scope never authorizes a file write.
+    patch_sha256: str | None = None
 
 
 class ApprovalEvent(FrozenModel):
