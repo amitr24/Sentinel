@@ -7,6 +7,12 @@ import pytest
 from sentinel.phase0 import RepositoryExtractor
 
 
+@pytest.fixture(autouse=True)
+def placeholder_google_api_key(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Let tests construct Gemini models without a real key."""
+    monkeypatch.setenv("GOOGLE_API_KEY", "test-placeholder-not-a-real-key")
+
+
 @pytest.fixture
 def sample_repo(tmp_path: Path) -> Path:
     (tmp_path / "api").mkdir()
