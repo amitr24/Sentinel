@@ -52,6 +52,12 @@ run once per repository component. `balanced` and `deep` partition the repositor
 sentinel scan https://github.com/OWASP/crAPI --through module3 --model openai:gpt-5.6-luna --profile balanced
 ```
 
+Components and candidate reviews run side by side: up to 16 components and 24 reviews at once.
+`--concurrency N` sets both limits for a scan. When the provider answers with a rate limit, SENTINEL
+halves the number of model calls in flight, waits, and resends the refused call, then speeds up
+again; `--progress` shows each slowdown as `rate_limited`. In `fast` and `balanced`, two of the three
+graph specialists also run side by side; `deep` keeps them in sequence.
+
 `--model` takes any LangChain `provider:model` ID. OpenAI-compatible providers are routed through
 the OpenAI client; `moonshot:kimi-k3` reads `MOONSHOT_API_KEY` (and optional `MOONSHOT_BASE_URL`).
 Validated stage outputs (graph and Module I partitions, Module II reviews, the Module III plan) are
@@ -92,6 +98,12 @@ python scripts/score_challenge_coverage.py artifacts\scan.json
 Scoring is category-level per service (a candidate or finding in the right service whose ID equals,
 or is `REFERENCES_WEAKNESS`-linked to, an expected OWASP API risk or CWE). It compares runs; it does
 not prove any finding.
+
+## Measuring scan speed
+
+`python scripts/benchmark_scan_speed.py path/to/repo` times the graph, candidate, and review stages
+with a scripted model that answers after a fixed delay, so it needs no API key. Use it to compare
+versions; its times do not predict a real provider's.
 
 See [architecture](docs/architecture/overview.md), the
 [vulnerability graph contract](docs/architecture/vulnerability-graph.md), and the
