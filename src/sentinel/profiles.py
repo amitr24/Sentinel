@@ -35,18 +35,25 @@ class ScanProfile:
     # time only, never results, so they are not part of any cache identity.
     partition_concurrency: int = 1
     review_concurrency: int = 1
+    # Run the repository-scan and dependency-graph-building specialists side by side. Neither then
+    # sees the other's notes; graph-review and the synthesis still see both.
+    parallel_graph_specialists: bool = False
     # Characters of tool output one Module II/III agent may accumulate (about 4 per token).
     review_context_chars: int = 200_000
 
     def discovery_identity(self) -> dict[str, object]:
         """Fields that can change graph and Module I outputs."""
-        return {
+        identity: dict[str, object] = {
             "specialist_tool_calls": self.specialist_tool_calls,
             "partitioned": self.partitioned,
             "partition_candidate_cap": self.partition_candidate_cap,
             "graph_hop_depth": self.graph_hop_depth,
             "partition_max_hints": self.partition_max_hints,
         }
+        if self.parallel_graph_specialists:
+            # Added only when set, so results cached by sequential profiles stay valid.
+            identity["parallel_graph_specialists"] = True
+        return identity
 
     def review_identity(self) -> dict[str, object]:
         """Fields that can change Module II and III outputs."""
@@ -67,6 +74,8 @@ PROFILES: dict[ProfileName, ScanProfile] = {
         partitioned=False,
         partition_candidate_cap=100,
         graph_hop_depth=1,
+        review_concurrency=24,
+        parallel_graph_specialists=True,
     ),
     "balanced": ScanProfile(
         name="balanced",
@@ -77,8 +86,9 @@ PROFILES: dict[ProfileName, ScanProfile] = {
         partitioned=True,
         partition_candidate_cap=40,
         graph_hop_depth=2,
-        partition_concurrency=8,
-        review_concurrency=8,
+        partition_concurrency=16,
+        review_concurrency=24,
+        parallel_graph_specialists=True,
     ),
     "deep": ScanProfile(
         name="deep",
@@ -89,8 +99,8 @@ PROFILES: dict[ProfileName, ScanProfile] = {
         partitioned=True,
         partition_candidate_cap=80,
         graph_hop_depth=3,
-        partition_concurrency=8,
-        review_concurrency=8,
+        partition_concurrency=16,
+        review_concurrency=24,
     ),
 }
 

@@ -580,6 +580,7 @@ RunEventKind = Literal[
     "validated",
     "partition_failed_closed",
     "budget_exhausted",
+    "rate_limited",
 ]
 
 

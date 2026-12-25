@@ -4,6 +4,7 @@ import argparse
 import json
 import logging
 import sys
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -42,6 +43,15 @@ def _parser() -> argparse.ArgumentParser:
         help="Final Module I candidate budget (default: the profile's budget)",
     )
     scan.add_argument(
+        "--concurrency",
+        type=int,
+        default=None,
+        help=(
+            "Components and candidate reviews to run at once (default: the profile's). Changes "
+            "scan time and provider load, not results"
+        ),
+    )
+    scan.add_argument(
         "--reasoning-effort",
         default="auto",
         choices=("auto", "provider-default", "none", "minimal", "low", "medium", "high"),
@@ -77,9 +87,17 @@ def main(argv: list[str] | None = None) -> int:
     if args.provider_timeout is not None and not 0 < args.provider_timeout < float("inf"):
         raise SystemExit("--provider-timeout must be a finite positive number")
     profile = get_profile(args.profile or get_settings().default_scan_profile)
+    if args.concurrency is not None:
+        if args.concurrency < 1:
+            raise SystemExit("--concurrency must be at least 1")
+        profile = replace(
+            profile,
+            partition_concurrency=args.concurrency,
+            review_concurrency=args.concurrency,
+        )
     # Only non-default options are passed, so the runtime's own defaults stay authoritative.
     runtime_options: dict[str, Any] = {}
-    if profile.name != "balanced":
+    if profile != PROFILES["balanced"]:
         runtime_options["profile"] = profile
     if args.reasoning_effort != "auto":
         runtime_options["reasoning_effort"] = args.reasoning_effort

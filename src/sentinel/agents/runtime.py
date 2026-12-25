@@ -14,6 +14,7 @@ from langchain.agents.middleware import AgentMiddleware
 from langchain_core.messages import ToolMessage
 from pydantic import Field
 
+from sentinel.agents.throttle import ModelCallThrottle, ThrottleMiddleware
 from sentinel.contracts import (
     CoverageChecklistItem,
     DetectedVulnerabilityRow,
@@ -38,7 +39,7 @@ from sentinel.partitions import Partition
 from sentinel.profiles import ScanProfile, get_profile
 from sentinel.secrets import redact_secrets
 from sentinel.telemetry import current as current_telemetry
-from sentinel.telemetry import emit
+from sentinel.telemetry import emit, parallel_map
 
 FILESYSTEM_TOOLS = frozenset({"ls", "write_file", "edit_file", "delete", "glob", "grep", "execute"})
 logger = logging.getLogger(__name__)
@@ -916,6 +917,8 @@ class DeepAgentsRuntime:
         self.reasoning_effort = reasoning_effort
         self.observed_evidence: dict[str, EvidenceRef] = {}
         self._evidence_lock = threading.Lock()
+        # Shared by every agent of this runtime, since they draw on the same provider limits.
+        self.throttle = ModelCallThrottle()
         self.max_provider_retries = max_provider_retries
         self.provider_timeout_seconds = provider_timeout_seconds
         self.max_stage_attempts = max_stage_attempts
@@ -1099,7 +1102,10 @@ class DeepAgentsRuntime:
             ),
             response_format=_typed_response(response_format),
             skills=["/skills/"],
-            middleware=[ToolBudgetMiddleware(budget, label=budget_label)],
+            middleware=[
+                ToolBudgetMiddleware(budget, label=budget_label),
+                ThrottleMiddleware(self.throttle),
+            ],
         )
 
     def _invoke_specialist(
@@ -1641,7 +1647,8 @@ class DeepAgentsRuntime:
                     profile.subagent_tool_calls,
                     label=f"{stage}:{specialist['name']}",
                     content_limit=profile.review_context_chars,
-                )
+                ),
+                ThrottleMiddleware(self.throttle),
             ]
         return create_deep_agent(
             model=self.supervisor_client,
@@ -1655,7 +1662,8 @@ class DeepAgentsRuntime:
                     profile.supervisor_tool_calls,
                     label=f"{stage}:supervisor",
                     content_limit=profile.review_context_chars,
-                )
+                ),
+                ThrottleMiddleware(self.throttle),
             ],
         )
 
@@ -2243,8 +2251,11 @@ class DeepAgentsRuntime:
         specialist_names = tuple(name for name, _, _ in specialist_specs)
         if not cache_path.exists():
             reviews: list[RepositoryGraphSpecialistReview] = []
-            for name, model, prompt in specialist_specs:
-                reviews.append(
+
+            def specialist_review(spec: tuple[str, Any, str]) -> RepositoryGraphSpecialistReview:
+                name, model, prompt = spec
+                return cast(
+                    RepositoryGraphSpecialistReview,
                     self._invoke_specialist(
                         name=name,
                         model=model,
@@ -2255,8 +2266,17 @@ class DeepAgentsRuntime:
                         prior_reviews=reviews,
                         tool_budget=profile.specialist_tool_calls,
                         stage=label,
-                    )
+                    ),
                 )
+
+            # Specialists in one round do not see each other's reviews; later rounds see all.
+            rounds = (
+                (specialist_specs[:2], specialist_specs[2:])
+                if profile.parallel_graph_specialists
+                else tuple((spec,) for spec in specialist_specs)
+            )
+            for specs in rounds:
+                reviews = [*reviews, *parallel_map(specialist_review, specs, len(specs))]
             packet["executed_specialist_reviews"] = [
                 review.model_dump(mode="json") for review in reviews
             ]

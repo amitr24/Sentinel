@@ -122,7 +122,7 @@ pointing at the same findings. The graph checkpoint records the profile it was a
 
 Every scan records `run_metrics` (per stage: duration, model calls, tokens, tool calls, outcome)
 and `run_events` (cache hits, contract errors, repairs, salvages, partitions failed closed, and
-exhausted tool budgets with refusal counts) on the `ScanBundle`. `sentinel scan --progress` prints
+exhausted tool budgets with refusal counts, and provider rate limits) on the `ScanBundle`. `sentinel scan --progress` prints
 them live. A stage counts as passed only at its `validated`, `repaired`, or `salvaged` event.
 
 ## Optimization and execution
