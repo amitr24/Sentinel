@@ -5,30 +5,124 @@
 <title>Sentinel | HackPrinceton Demo</title>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%2310151d'/%3E%3Cpath d='M32 8 56 32 32 56 8 32Z' fill='%2391f3c5'/%3E%3C/svg%3E">
 <style>
-:root{color-scheme:dark;--bg:#10151d;--panel:#171f2b;--line:#303c4d;--ink:#eff4fc;--muted:#b2c0d2;--mint:#91f3c5;--violet:#cfbcff}
-*{box-sizing:border-box}body{margin:0;background:radial-gradient(ellipse at 82% 0%,#1c3541,transparent 55%),var(--bg);color:var(--ink);font:16px/1.55 "Inter",system-ui,sans-serif}main,header,footer{max-width:1180px;margin:auto;padding-inline:clamp(20px,5vw,64px)}header{display:flex;justify-content:space-between;align-items:center;padding-block:22px;border-bottom:1px solid var(--line)}header span,footer{color:var(--muted)}.brand{font-size:22px;letter-spacing:-.04em}.brand b{color:var(--mint);margin-right:9px}section{padding-block:36px}h1,h2,h3,p{margin:0}h1{font-size:clamp(45px,8vw,98px);line-height:1;letter-spacing:-.075em;max-width:850px;margin:18px 0 22px}h2{font-size:clamp(25px,4vw,42px);letter-spacing:-.05em}p{color:var(--muted);max-width:680px}.label{font:700 12px/1.4 ui-monospace,monospace;letter-spacing:.09em;text-transform:uppercase;color:var(--mint)}.sim{color:var(--violet)}.metrics{display:grid;grid-template-columns:repeat(3,1fr);gap:12px;margin:20px 0}.card,.stage{border:1px solid var(--line);background:var(--panel);border-radius:15px;padding:clamp(16px,3vw,32px)}.metric{display:block;color:var(--mint);font-size:clamp(33px,7vw,68px);line-height:1;letter-spacing:-.07em;margin-bottom:10px}.rail{display:flex;gap:8px;flex-wrap:wrap;margin:20px 0 12px}button{font:inherit;cursor:pointer;color:inherit;background:#233144;border:1px solid #42536b;border-radius:8px;padding:10px 15px}button[aria-pressed=true],#next{background:var(--mint);color:#10251d;border-color:var(--mint);font-weight:700}button:disabled{opacity:.45;cursor:default}button:focus-visible{outline:3px solid white;outline-offset:3px}.stage{min-height:270px}.stage h3{font-size:clamp(23px,4vw,38px);letter-spacing:-.035em;margin:6px 0 10px}.stage ul{padding-left:22px;margin:16px 0 0}.stage li{margin:6px 0}.actions{margin-top:20px;display:flex;gap:10px}.bar{display:flex;overflow:hidden;border-radius:6px;height:13px;margin:14px 0}.bar span:nth-child(1){background:#40dba0}.bar span:nth-child(2){background:#a0b9f5}.bar span:nth-child(3){background:#eac18a}.bar span:nth-child(4){background:#60748d}footer{padding-block:24px;border-top:1px solid var(--line);font-size:13px}details{margin-top:22px}summary{cursor:pointer;font-weight:700;margin-bottom:10px}@media(max-width:560px){.metrics{grid-template-columns:1fr}.hero{padding-top:24px}header span{font-size:13px}}
+:root{color-scheme:dark;--bg:#0a111a;--panel:#111c2a;--raised:#17283a;--line:#38516a;--faint:#25364a;--ink:#eff4fc;--muted:#b2c0d2;--mint:#91f3c5;--violet:#cfbcff;--amber:#eac18a;--mono:ui-monospace,Consolas,monospace}
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.55 "Inter",system-ui,sans-serif}
+h1,h2,h3,h4,p,dl,dd{margin:0}
+h1{font-size:clamp(21px,2.4vw,28px);line-height:1.2;letter-spacing:-.03em}
+p{color:var(--muted)}
+a{color:var(--mint)}
+small{color:var(--muted)}
+button,select,input,textarea{font:inherit;color:inherit}
+button{cursor:pointer;background:#233144;border:1px solid #42536b;border-radius:8px;padding:6px 11px;font-size:13px}
+button[aria-pressed=true],button[aria-current=step]{background:var(--mint);color:#10251d;border-color:var(--mint);font-weight:700}
+button:disabled{opacity:.45;cursor:default}
+select,input,textarea{background:#0d1723;border:1px solid #47617b;border-radius:8px;padding:7px 10px}
+:is(button,select,input,textarea,a,summary,[tabindex="0"]):focus-visible{outline:3px solid #fff;outline-offset:2px}
+.label{font:700 11px/1.4 var(--mono);letter-spacing:.08em;text-transform:uppercase;color:var(--mint)}
+
+/* Header, results and footer stack, so nothing covers anything else at any width. */
+.workspace{display:flex;flex-direction:column;gap:12px;height:100dvh;padding:12px 14px}
+.toolbar,.legend,.view-guide,.key,.module-view,#asset-detail,#data-problems{background:var(--panel);border:1px solid var(--line);border-radius:13px}
+.toolbar{display:grid;grid-template-columns:minmax(0,1fr);gap:9px;padding:11px 15px}
+.topline,.controls,#services,#views{display:flex;gap:7px;align-items:center;flex-wrap:wrap}
+.brand{font-size:21px;letter-spacing:-.04em}.brand b{color:var(--mint);margin-right:8px}
+.topline>span{margin-right:auto;font:12px var(--mono);color:var(--muted)}
+.controls input{flex:1;min-width:190px}.controls select{font-size:13px}
+#run-replay{border-color:var(--mint);color:var(--mint);font-weight:700}#run-replay[aria-pressed=true]{color:#10251d}
+.skip{position:absolute;left:-999px;z-index:9}.skip:focus{left:14px;top:12px}
+#data-problems{border-color:var(--amber);padding:10px 15px;max-height:26dvh;overflow:auto}#data-problems strong{color:var(--amber)}#data-problems ul{margin:4px 0 0;padding-left:20px;color:var(--muted)}
+.content{position:relative;flex:1;min-height:0}
+#asset-map{height:100%;overflow:auto;border-radius:13px;container:results/inline-size;background:radial-gradient(ellipse at center,#162d3b 0%,transparent 65%),radial-gradient(circle,#40566b80 1px,transparent 1px);background-size:auto,24px 24px}
+#asset-map:focus{outline:none}
+.legend{display:flex;gap:6px 16px;flex-wrap:wrap;padding:8px 15px;color:var(--muted);font-size:12px}.legend strong{color:var(--mint)}#run-status{margin-left:auto;color:var(--ink)}
+.view-guide{padding:14px 18px;max-width:900px}.view-guide h1{margin:2px 0 4px}
+.empty{padding:50px 20px;text-align:center}
+
+/* Issues map */
+.network{position:relative;margin:8px auto}.network canvas{position:absolute;inset:0;pointer-events:none}
+.asset-node,.hub{position:absolute;transform:translate(-50%,-50%)}
+.asset-node{width:148px;padding:9px 6px;background:var(--raised);box-shadow:0 4px 18px #0006;font:700 12px/1.35 var(--mono);overflow-wrap:anywhere}
+.asset-node:is(:hover,:focus-visible){border-color:var(--mint)}.asset-node small{display:block;margin-top:3px;font:11px system-ui}.asset-node[aria-pressed=true] small{color:#204331}
+.hub{border:1px solid var(--mint);border-radius:32px;padding:12px 18px;background:#163330;color:var(--mint);font-weight:700;text-align:center}
+
+/* Graphs */
+.key{display:flex;gap:6px 13px;flex-wrap:wrap;margin-top:8px;padding:7px 13px;font-size:12px;color:var(--muted)}.key i{display:inline-block;width:10px;height:10px;border-radius:50%;margin-right:5px}
+.edge-key{border-left:12px solid #53728e;padding-left:5px}.edge-key.route{border-color:var(--violet)}.edge-key.calls{border-color:var(--mint)}.edge-key.data{border-color:var(--amber)}.edge-key.manifest{border-color:#91a2b8}.edge-key.tool{border-color:#ff8d9b}
+.graph-scroll{overflow-x:auto}#graph-view{display:block}
+#graph-view line{stroke:#53728e;stroke-width:1.3;opacity:.75}#graph-view line.route{stroke:var(--violet);stroke-dasharray:5 4}#graph-view line.calls{stroke:var(--mint);stroke-width:1.8}#graph-view line.data{stroke:var(--amber);stroke-dasharray:2 3}#graph-view line.manifest{stroke:#91a2b8;stroke-dasharray:7 4}#graph-view line.tool{stroke:#ff8d9b;stroke-width:2}#graph-view line.owasp{stroke:var(--violet)}#graph-view line.attack{stroke:var(--amber);stroke-dasharray:3 4}
+#graph-view g{cursor:pointer;outline:none}#graph-view circle{stroke:var(--bg);stroke-width:2}#graph-view text{font:600 11px var(--mono);fill:#dbe6f5;paint-order:stroke;stroke:var(--bg);stroke-width:3.5px;pointer-events:none}
+#graph-view .dim{opacity:.13}#graph-view g:is(.pinned,:hover,:focus-visible) circle{stroke:#fff;stroke-width:3}
+
+/* Review queue, replay and comparison */
+.module-view{overflow:clip}
+.module-heading{display:flex;justify-content:space-between;align-items:flex-end;gap:12px 22px;flex-wrap:wrap;padding:14px 18px;border-bottom:1px solid var(--faint)}
+.module-heading>div:first-child{flex:1 1 380px}.module-heading p{font-size:14px;max-width:760px;margin-top:3px}
+.actions{display:flex;gap:8px;flex-wrap:wrap}
+.module-table{width:100%;border-collapse:collapse;font-size:13px}
+.module-table th{position:sticky;top:0;z-index:1;padding:9px 14px;background:var(--raised);color:var(--muted);text-align:left;font:700 11px var(--mono);letter-spacing:.06em;text-transform:uppercase}
+.module-table td{padding:11px 14px;border-top:1px solid var(--faint);vertical-align:top;overflow-wrap:break-word}
+.module-table tbody tr{scroll-margin:40px 0 8px}.module-table tbody tr:hover{background:#1a2a3b}.module-table tr[aria-current=true]{background:#1d3444;box-shadow:inset 3px 0 var(--mint)}
+.candidate-link{display:block;width:100%;padding:0;border:0;background:none;text-align:left;font-weight:700}.candidate-link small,.module-table td>small{display:block;font-size:12px;font-weight:400;margin-top:3px}
+.priority{font-weight:700;color:var(--mint);white-space:nowrap}
+.status-pill{display:inline-block;border:1px solid #53677d;border-radius:999px;padding:2px 9px;font-size:12px;font-weight:700;color:var(--muted);white-space:nowrap}
+.status-pill.high{border-color:#4b9d7b;background:#17382f;color:var(--mint)}.status-pill.refuted{border-color:#7f6a8d;color:var(--violet)}.status-pill.pending{border-color:#755f42;color:var(--amber)}.status-pill.mine{border-style:dashed;margin-top:6px;color:var(--ink)}
+.pages{display:flex;gap:10px;align-items:center;justify-content:center;padding:12px;border-top:1px solid var(--faint);color:var(--muted)}
+.empty-row{text-align:center;padding:44px 16px!important;color:var(--muted)}.empty-row button{margin-top:10px}
+.section{padding:16px 18px;display:grid;gap:14px}.section h2{font-size:19px}
+.replay-steps{display:flex;gap:8px;flex-wrap:wrap;list-style:none;margin:0;padding:14px 18px;border-bottom:1px solid var(--faint)}
+.totals{display:grid;grid-template-columns:repeat(auto-fit,minmax(205px,1fr));gap:10px}.totals>div{background:#0d1723;border:1px solid var(--faint);border-radius:10px;padding:12px 14px}.totals dt{color:var(--mint);font-size:25px;font-weight:700;line-height:1.1}.totals dd strong{display:block;margin-top:4px}.totals dd span{color:var(--muted);font-size:13px}
+
+/* Details panel */
+#asset-detail{position:absolute;z-index:3;right:0;top:0;bottom:0;width:min(440px,100%);overflow:auto;padding:16px 18px;box-shadow:0 16px 50px #0009;overflow-wrap:anywhere}
+#asset-detail h2{font-size:20px;line-height:1.25}#asset-detail h2:focus{outline:none}#asset-detail h3{font-size:15px;margin:18px 0 4px;padding-top:14px;border-top:1px solid var(--faint)}#asset-detail h4{font-size:14px;margin:12px 0 2px}
+#asset-detail :is(p,li,dd,dt,label){font-size:14px}#asset-detail :is(ul,ol){padding-left:20px;margin:5px 0}#asset-detail li{margin:4px 0;color:var(--muted)}
+#asset-detail details{margin-top:10px}summary{cursor:pointer;font-weight:700}
+#asset-detail>p{margin-top:7px}#asset-detail .path{font:12px/1.6 var(--mono);margin:5px 0}#asset-detail .note{font-size:13px;color:#9fb0c4}
+.verdict{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:10px 0 2px}
+.module-table .evidence{white-space:nowrap}
+.facts{margin:6px 0;display:grid;grid-template-columns:auto 1fr;gap:3px 14px}.facts dt{color:var(--muted)}
+.close-panel{float:right;margin-left:8px;padding:4px 10px}.pager{display:flex;gap:8px;align-items:center;margin-bottom:12px;color:var(--muted);font-size:13px}
+.triage{display:grid;gap:4px}.triage label{margin-top:6px;font-weight:700}.triage textarea{min-height:74px;resize:vertical}
+@media(min-width:1280px){.content.split #asset-map{width:calc(100% - 452px)}}
+
+/* Too narrow for columns: each issue becomes a card that keeps every field. */
+@container results (max-width:740px){
+ .module-table,.module-table tbody{display:block}.module-table thead{position:absolute;clip-path:inset(50%);width:1px;height:1px;overflow:hidden}
+ .module-table tr{display:grid;grid-template-columns:1fr auto;gap:5px 12px;padding:13px 15px;border-top:1px solid var(--faint)}
+ .module-table td{padding:0;border:0;grid-column:1/-1}.module-table td.priority{grid-column:1}.module-table td.result{grid-column:2;grid-row:1;text-align:right}
+}
+@media(max-width:600px){
+ .workspace{height:auto;min-height:100dvh;padding:8px;gap:8px}#asset-map{overflow:visible}
+ #services{flex:1 1 100%;min-width:0;flex-wrap:nowrap;overflow-x:auto;padding:4px}#services button{flex:none}.controls select{flex:1 1 40%;min-width:0}.controls input{flex:1 1 100%}.legend #run-status{margin-left:0;flex-basis:100%}
+ #asset-detail{position:fixed;inset:auto 8px 8px;width:auto;max-height:78dvh}
+}
+@media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
 </style>
 <main class="workspace">
-<div id="asset-map" aria-label="Interactive security scan results"></div>
+<button class="skip" id="skip">Skip to results</button>
 <header class="toolbar">
- <div class="topline"><strong class="brand"><b>◆</b>Sentinel</strong><span>OWASP crAPI security review</span><div id="views" role="group" aria-label="Explore scan results"><button data-view="findings" aria-pressed="true">Issues</button><button data-view="module1" aria-pressed="false">Review queue</button><button data-view="repo" aria-pressed="false">Code map</button><button data-view="vuln" aria-pressed="false">Attack paths</button></div><button id="run-replay">Replay scan results</button></div>
- <div class="controls"><div id="services" aria-label="Filter by application area"><span class="filter-label">Application area</span></div><input id="asset-search" aria-label="Search scan results" placeholder="Search files or security issues…"></div>
+ <div class="topline"><strong class="brand"><b aria-hidden="true">◆</b>Sentinel</strong><span>OWASP crAPI security review · saved, read-only</span><div id="views" role="group" aria-label="Explore scan results"><button data-view="findings" aria-pressed="true">Issues</button><button data-view="module1" aria-pressed="false">Review queue</button><button data-view="repo" aria-pressed="false">Code map</button><button data-view="vuln" aria-pressed="false">Attack paths</button><button data-view="compare" aria-pressed="false">Compare runs</button></div><button id="run-replay" data-view="replay" aria-pressed="false">Replay scan results</button></div>
+ <div class="controls"><div id="services" role="group" aria-label="Application area"></div><select id="result-filter" aria-label="Filter by scan result" hidden></select><select id="triage-filter" aria-label="Filter by your triage" hidden></select><input id="asset-search" type="search" aria-label="Search scan results"></div>
 </header>
-<aside class="card" id="asset-detail" aria-label="Security issue details" hidden></aside>
-<footer class="legend"><span><strong>24</strong> high-confidence issues</span><span><strong>58</strong> potential issues reviewed</span><span><strong>533</strong> files mapped</span><span title="Results from the completed OWASP crAPI scan.">Completed scan</span><span id="run-status" role="status">Select a file to see details</span></footer>
+<div id="data-problems" role="alert" hidden><strong>Some saved data is missing or damaged</strong><ul></ul></div>
+<div class="content"><div id="asset-map" role="region" aria-label="Results" tabindex="-1"></div><aside id="asset-detail" aria-label="Security issue details" hidden></aside></div>
+<footer class="legend"><span><strong id="count-high">–</strong> high-confidence issues</span><span><strong id="count-potential">–</strong> potential issues found</span><span><strong id="count-files">–</strong> files mapped</span><span id="scan-source"></span><span id="run-status" role="status"></span></footer>
 </main>
-<style>
-.workspace{position:relative;width:100%;height:100dvh;max-width:none;padding:0;overflow:hidden;background:#0a111a}
-#asset-map{position:absolute;inset:0;overflow:auto;background:radial-gradient(ellipse at center,#162d3b 0%,transparent 65%),radial-gradient(circle,#40566b80 1px,transparent 1px);background-size:auto,24px 24px}
-.toolbar{position:absolute;inset:16px 18px auto;z-index:2;padding:12px 16px;display:grid;gap:10px;max-width:none;background:#111c2aed;backdrop-filter:blur(15px);border:1px solid #38516a;border-radius:14px}.topline,.controls,#services{display:flex;gap:8px;align-items:center;flex-wrap:wrap}.topline span{margin-right:auto;font:12px ui-monospace,monospace}.filter-label{font:700 10px/1 ui-monospace,monospace!important;letter-spacing:.08em;text-transform:uppercase;color:#8fa1b6;margin:0 3px 0 0!important}.controls input{flex:1;min-width:145px;background:#0d1723;color:var(--ink);padding:9px 12px;border:1px solid #47617b;border-radius:8px;font:inherit}.toolbar button{padding:6px 11px;font-size:13px}#run-replay{background:#91f3c5;color:#142b21;font-weight:700}
-.network{position:relative;margin:325px auto 80px}.network canvas{position:absolute;inset:0;pointer-events:none}.asset-node,.hub{position:absolute;transform:translate(-50%,-50%)}.asset-node{width:148px;padding:9px 6px;background:#17283a;box-shadow:0 4px 18px #0006;font:700 12px/1.35 ui-monospace,monospace;overflow-wrap:anywhere}.asset-node:hover,.asset-node:focus-visible{border-color:var(--mint);box-shadow:0 0 22px #91f3c544}.asset-node small{display:block;margin-top:3px;font:11px system-ui;color:#b2c0d2}.asset-node[aria-pressed=true] small{color:#204331}.hub{border:1px solid var(--mint);border-radius:32px;padding:14px 20px;background:#163330;color:var(--mint);font-weight:700;box-shadow:0 0 40px #91f3c533}
-#asset-detail{position:absolute;z-index:3;right:18px;top:152px;bottom:68px;width:min(425px,calc(100% - 36px));overflow:auto;background:#111c2af8;backdrop-filter:blur(18px);box-shadow:0 16px 50px #0009;padding:20px}#asset-detail h3,.path{overflow-wrap:anywhere}#asset-detail .path{font:12px/1.6 ui-monospace,monospace;margin:8px 0}#asset-detail article{border-top:1px solid var(--line);padding-top:14px;margin-top:16px}#asset-detail h4{margin:5px 0}#asset-detail p,#asset-detail li{font-size:14px}#asset-detail a{color:var(--mint)}#asset-detail details{margin-top:12px}.verdict{color:var(--violet);font:700 11px ui-monospace,monospace;text-transform:uppercase}.technical-note{font-size:12px!important;color:#8fa1b6}.close-panel{float:right;padding:4px 10px}.legend{position:absolute;bottom:15px;left:18px;right:18px;display:flex;gap:14px;flex-wrap:wrap;padding:9px 14px;background:#111c2aed;border:1px solid #38516a;border-radius:10px;font-size:12px}.legend strong{color:var(--mint)}#run-status{margin-left:auto}#views{display:flex;gap:4px;margin-right:8px}.view-guide{position:absolute;z-index:1;top:150px;left:18px;width:min(650px,calc(100% - 36px));padding:15px 18px;border:1px solid #38516a;border-radius:13px;background:#111c2ae8;backdrop-filter:blur(12px);box-shadow:0 12px 30px #0005}.view-guide h1{font-size:clamp(22px,3vw,32px);letter-spacing:-.035em;margin:2px 0 4px}.view-guide p{font-size:14px}#graph-view{display:block}#graph-view line{stroke:#53728e;stroke-width:1.3;opacity:.75}#graph-view line.route{stroke:var(--violet);stroke-dasharray:5 4}#graph-view line.calls{stroke:var(--mint);stroke-width:1.8}#graph-view line.data{stroke:#eac18a;stroke-dasharray:2 3}#graph-view line.manifest{stroke:#91a2b8;stroke-dasharray:7 4}#graph-view line.tool{stroke:#ff8d9b;stroke-width:2}#graph-view line.owasp{stroke:var(--violet)}#graph-view line.attack{stroke:#eac18a;stroke-dasharray:3 4}#graph-view g{cursor:pointer}#graph-view circle{stroke:#0a111a;stroke-width:2}#graph-view text{font:600 11px ui-monospace,monospace;fill:#dbe6f5;paint-order:stroke;stroke:#0a111a;stroke-width:3.5px;pointer-events:none}#graph-view .dim{opacity:.13}#graph-view g.pinned circle,#graph-view g:hover circle,#graph-view g:focus-visible circle{stroke:#fff}#graph-view g:focus{outline:none}.key{position:absolute;left:18px;bottom:64px;z-index:2;display:flex;gap:12px;flex-wrap:wrap;padding:7px 12px;background:#111c2aed;border:1px solid #38516a;border-radius:10px;font-size:12px;color:var(--muted)}.key i{display:inline-block;width:10px;height:10px;border-radius:50%;margin-right:5px}.edge-key{border-left:12px solid #53728e;padding-left:5px}.edge-key.route{border-color:var(--violet)}.edge-key.calls{border-color:var(--mint)}.edge-key.data{border-color:#eac18a}.edge-key.manifest{border-color:#91a2b8}.edge-key.tool{border-color:#ff8d9b}.empty{position:absolute;top:50%;left:50%;transform:translate(-50%,-50%)}@media(max-width:600px){.network{margin-top:560px}.toolbar{inset:8px 8px auto}.view-guide{top:370px;left:8px;width:calc(100% - 16px)}.legend{inset:auto 8px 8px;gap:8px}#asset-detail{top:auto;bottom:67px;right:8px;width:calc(100% - 16px);max-height:52dvh}#run-status{margin-left:0}}
-.module-view{width:min(1380px,calc(100% - 36px));margin:150px auto 90px;padding:0 0 24px;border:1px solid #38516a;border-radius:16px;background:#111c2af2;box-shadow:0 18px 60px #0008;overflow:hidden}.module-heading{display:flex;justify-content:space-between;gap:22px;align-items:flex-end;padding:24px 26px;border-bottom:1px solid var(--line);background:linear-gradient(125deg,#17283a,#13232e)}.module-heading h2{margin:3px 0 6px;font-size:clamp(25px,4vw,38px)}.module-heading p{font-size:14px}.module-stats{display:flex;gap:8px;flex-wrap:wrap;justify-content:flex-end}.module-stats span{min-width:105px;padding:10px 13px;border:1px solid #42536b;border-radius:10px;background:#0d1723;color:var(--muted);font-size:12px}.module-stats strong{display:block;color:var(--mint);font-size:24px;line-height:1}.table-scroll{overflow:auto;max-height:calc(100dvh - 325px)}.module-table{width:100%;border-collapse:collapse;font-size:13px}.module-table th{position:sticky;top:0;z-index:1;padding:11px 14px;background:#17283a;color:#b2c0d2;text-align:left;font:700 11px ui-monospace,monospace;letter-spacing:.08em;text-transform:uppercase}.module-table td{padding:12px 14px;border-top:1px solid #25364a;vertical-align:top}.module-table tbody tr:hover{background:#1a2a3b}.candidate-link{all:unset;display:block;cursor:pointer;color:var(--ink);font-weight:700}.candidate-link:focus-visible{outline:2px solid var(--mint);outline-offset:4px;border-radius:3px}.candidate-link small{display:block;color:var(--muted);font-weight:400;margin-top:3px;max-width:520px}.priority{font:700 13px ui-monospace,monospace;color:var(--mint)}.status-pill{display:inline-flex;align-items:center;white-space:nowrap;border:1px solid #53677d;border-radius:999px;padding:3px 8px;font:700 10px ui-monospace,monospace;text-transform:uppercase;color:#b2c0d2}.status-pill.high{border-color:#4b9d7b;background:#17382f;color:var(--mint)}.status-pill.refuted{border-color:#7f6a8d;color:#cfbcff}.status-pill.pending{border-color:#755f42;color:#eac18a}.evidence-count{font:12px ui-monospace,monospace;color:#b2c0d2}.module-view .empty-row{text-align:center;padding:52px;color:var(--muted)}@media(max-width:800px){.module-heading{align-items:flex-start;flex-direction:column}.module-stats{justify-content:flex-start}.module-table th:nth-child(4),.module-table td:nth-child(4){display:none}.module-view{margin-top:205px}.table-scroll{max-height:calc(100dvh - 395px)}}
-@media(max-width:600px){.module-view{margin-top:370px}.candidate-link small{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:3;overflow:hidden}.module-table{min-width:557px}}
-</style>
-<script src="assets-data.js"></script>
-<script src="module1-data.js"></script>
-<script src="graphs-data.js"></script>
+<script>
+// Problems stay visible above every view, so a damaged file is never mistaken for a clean result.
+function reportProblem(text){
+ const box=document.querySelector('#data-problems'),line=document.createElement('li');
+ line.textContent=text;box.querySelector('ul').append(line);box.hidden=false;
+}
+const missingFiles=new Set();
+function missingData(file){missingFiles.add(file);reportProblem('Scan data could not be loaded: '+file+'. Keep it in the same folder as index.html, then reload.')}
+</script>
+<script src="review-core.js" onerror="missingData('review-core.js')"></script>
+<script src="assets-data.js" onerror="missingData('assets-data.js')"></script>
+<script src="module1-data.js" onerror="missingData('module1-data.js')"></script>
+<script src="graphs-data.js" onerror="missingData('graphs-data.js')"></script>
 <script>
 const plans = {
  'CWE-862':['Enforce server-side authorization before protected operations.','Test allowed access and denial for callers without the required permission.'],
@@ -76,93 +170,450 @@ const FRIENDLY_ISSUE_NAMES = {
  'CWE-78':'Possible command injection',
  'CWE-922':'Sensitive data may be stored without protection'
 };
-const grouped = new Map();
-assetFindings.forEach(f=>{if(!grouped.has(f.path)) grouped.set(f.path,[]);grouped.get(f.path).push(f)});
+const DEFAULT_PLAN=['Agree on a fix with the maintainers of this code.','Add a regression test that covers the reviewed behavior.'];
+// A file cut off part-way still loads, but defines nothing.
+Object.entries({'review-core.js':typeof ReviewCore,'assets-data.js':typeof assetFindings,'module1-data.js':typeof moduleOneRows,'graphs-data.js':typeof vulnGraph}).forEach(([file,type])=>{if(type==='undefined'&&!missingFiles.has(file))reportProblem(file+' is damaged or incomplete. Build it again, or restore the original file.')});
+if(typeof ReviewCore==='undefined'||typeof moduleOneRows==='undefined')throw new Error('Stopped: there are no saved issues to show.');
+
+// ---- Saved data
+let run;
+try{run=ReviewCore.normalizeRun(typeof scanSummary==='undefined'?{}:scanSummary,moduleOneRows)}
+catch(error){reportProblem('module1-data.js: '+error.message);throw error}
+const scan=run.summary;
+run.problems.slice(0,20).forEach(reportProblem);
+if(run.problems.length>20)reportProblem((run.problems.length-20)+' more problems were found. The JSON export lists them all.');
+// The queue file decides what is high confidence. The issues file only adds a severity estimate.
+const issueFile=typeof assetFindings!=='undefined'&&Array.isArray(assetFindings)?assetFindings.filter(item=>item&&item.id):[];
+const severity=new Map(issueFile.map(item=>[item.id,item.criticality]));
+const highRows=run.rows.filter(row=>row.high_evidence);
+if(typeof assetFindings!=='undefined'&&(severity.size!==highRows.length||highRows.some(row=>!severity.has(row.id))))reportProblem('assets-data.js and module1-data.js do not list the same high-confidence issues. The review queue file is used.');
+const grouped=new Map();
+highRows.forEach(row=>{if(!grouped.has(row.path))grouped.set(row.path,[]);grouped.get(row.path).push(row)});
+
+// ---- Wording
+const $=selector=>document.querySelector(selector);
+const $$=selector=>[...document.querySelectorAll(selector)];
 function node(tag,text,cls){const e=document.createElement(tag);e.textContent=text;if(cls)e.className=cls;return e}
+function action(label,run,cls){const button=node('button',label,cls);button.addEventListener('click',run);return button}
 const SERVICE_LABELS={chatbot:'Chatbot',community:'Community service','gateway-service':'API gateway',identity:'Identity & access',web:'Web app',workshop:'Workshop service',Repository:'Repository'};
 const STATUS_LABELS={strongly_supported:'High confidence',inconclusive:'Needs more evidence',not_analyzed:'Awaiting review',refuted:'Ruled out'};
-const STATUS_HELP={strongly_supported:'Multiple evidence sources support this issue.',inconclusive:'The scan found a concern, but needs more evidence before calling it an issue.',not_analyzed:'This potential issue has not completed detailed review.',refuted:'Detailed review found evidence that this is not an issue.'};
-const displayService=service=>SERVICE_LABELS[service]||service.replaceAll('-',' ');
-const displayStatus=status=>STATUS_LABELS[status]||status.replaceAll('_',' ');
+// These follow the scanner's own verdict definitions.
+const STATUS_HELP={
+ strongly_supported:'The source code shows every code-level condition for this issue. It has not been confirmed in a running app.',
+ inconclusive:'At least one code-level condition could not be verified. Treat this as a lead, not a finding.',
+ not_analyzed:'The detailed review did not finish, so there is no result yet.',
+ refuted:'The review found code that prevents this issue.',
+ confirmed:'The code shows this issue, and facts about the running app support it too.'};
+const EVIDENCE_ORIGINS={observed:'read directly from the code',official:'from an official catalog',derived_rule:'derived by a fixed rule',agent_inference:'inferred by the model',unknown:'origin not recorded'};
+const label=(names,key)=>Object.hasOwn(names,key)?names[key]:'';
+const displayService=service=>label(SERVICE_LABELS,service)||service.replaceAll('-',' ');
+const displayStatus=status=>label(STATUS_LABELS,status)||(status.charAt(0).toUpperCase()+status.slice(1)).replaceAll('_',' ');
 const displayFileType=language=>({asset:'Configuration file',go:'Go file',java:'Java file',javascript:'JavaScript file',python:'Python file',typescript:'TypeScript file'}[String(language).toLowerCase()]||String(language||'Code').toUpperCase()+' file');
-const reviewPriority=score=>score>=.75?'Review first':score>=.5?'Review soon':'Standard review';
-const shortLabel=(value,limit=28)=>value.length>limit?value.slice(0,limit-1)+'…':value;
-const issueName=item=>FRIENDLY_ISSUE_NAMES[item.cwe||item.id]||item.name||item.label;
-const plainLanguage=value=>String(value)
+const reviewPriority=score=>score===null?'No priority':score>=.75?'Review first':score>=.5?'Review soon':'Standard review';
+const shortLabel=(value,limit)=>value.length>limit?value.slice(0,limit-1)+'…':value;
+const issueName=item=>label(FRIENDLY_ISSUE_NAMES,item.cwe||item.id)||item.name||item.label;
+const matches=(query,...values)=>values.join(' ').toLowerCase().includes(query);
+const plural=(count,noun)=>count+' '+noun+(count===1?'':'s');
+const recorded=value=>value===null?'Not recorded':String(value);
+const fileName=path=>path.split('/').pop();
+// Files with the same name also show their folder.
+const nameCounts=new Map();
+new Set(run.rows.map(row=>row.path)).forEach(path=>nameCounts.set(fileName(path),(nameCounts.get(fileName(path))||0)+1));
+const displayFile=path=>nameCounts.get(fileName(path))>1?path.split('/').slice(-2).join('/'):fileName(path);
+const plainLanguage=value=>{
+ const text=String(value)
+ .replace(/Module II specialist review/gi,'specialist review')
+ .replace(/Not reviewed by Module II/gi,'Not reviewed in detail yet')
  .replace(/requires Module II review/gi,'needs a detailed review')
  .replace(/require Module II review/gi,'need a detailed review')
  .replace(/Module II review/gi,'detailed review')
  .replace(/Module II/gi,'detailed review')
  .replace(/Module I/gi,'initial scan')
  .replaceAll('source/sink evidence references','supporting code references');
-function addViewGuide(map,title,description){
- const guide=node('section','','view-guide');
- guide.append(node('div','Security scan results','label'),node('h1',title),node('p',description));
- map.append(guide);
+ return /^[A-Z]/.test(value)?text.charAt(0).toUpperCase()+text.slice(1):text;
+};
+// Some saved conditions are written_like_this. Leave names such as coupon_code alone.
+const readable=value=>{const text=plainLanguage(value);return (text.match(/_/g)||[]).length>(text.match(/ /g)||[]).length?text.replaceAll('_',' '):text};
+
+// ---- Page state. The address holds it, so reload, Back and shared links return to the same place.
+const VIEWS={findings:'Issues',module1:'Review queue',repo:'Code map',vuln:'Attack paths',compare:'Compare runs',replay:'Replay'};
+const SEARCH_HINTS={vuln:'Search issues, OWASP risks, or attacks…',module1:'Search issues, files, or results…'};
+const PAGE_SIZE=100;
+const services=[...new Set(run.rows.map(row=>row.service))].sort();
+let view='findings',activeService=services.includes('identity')?'identity':services[0]||'Repository',allAreas=true;
+let queuePage=1,replayStep=1,openItem='',pinned=null,opener=null,restoringFocus=false;
+const map=$('#asset-map'),panel=$('#asset-detail'),search=$('#asset-search'),resultFilter=$('#result-filter'),triageFilter=$('#triage-filter'),status=$('#run-status');
+const itemKey=id=>id.replace(/^candidate:/,'').slice(0,16);
+const usesArea=name=>['findings','module1','repo'].includes(name);
+function addressFor(name,extra={}){
+ const parts=new URLSearchParams();
+ if(usesArea(name))parts.set('area',name==='module1'&&allAreas?'all':activeService);
+ Object.entries(extra).forEach(([key,value])=>{if(value)parts.set(key,value)});
+ const query=parts.toString();return '#'+name+(query?'?'+query:'');
 }
-let pinned=null;
-const panel=document.querySelector('#asset-detail');
+function saveAddress(){
+ const address=addressFor(view,{result:view==='module1'&&resultFilter.value,triage:view==='module1'&&triageFilter.value,q:search.value.trim(),page:view==='module1'&&queuePage>1&&queuePage,step:view==='replay'&&replayStep,item:openItem});
+ // Browsers may refuse very frequent updates. The page still works, so carry on.
+ try{if(address!==location.hash)history.replaceState(null,'',address)}catch{}
+}
+function go(address){if(address===location.hash)showView();else location.hash=address}
+function showView(){
+ const [name,query='']=location.hash.slice(1).split('?'),asked=new URLSearchParams(query),area=asked.get('area');
+ view=Object.hasOwn(VIEWS,name)?name:'findings';
+ if(view==='module1')allAreas=!services.includes(area);
+ if(services.includes(area))activeService=area;
+ setFilter(resultFilter,asked.get('result'));setFilter(triageFilter,asked.get('triage'));
+ queuePage=Number(asked.get('page'))||1;
+ replayStep=Math.min(Math.max(1,Math.trunc(Number(asked.get('step')))||1),REPLAY_STEPS.length);
+ document.title=VIEWS[view]+' · Sentinel';
+ $$('[data-view]').forEach(button=>button.setAttribute('aria-pressed',String(button.dataset.view===view)));
+ $('#services').hidden=!usesArea(view);search.hidden=['compare','replay'].includes(view);
+ allButton.hidden=resultFilter.hidden=triageFilter.hidden=view!=='module1';
+ $('.controls').hidden=search.hidden;
+ search.value=search.hidden?'':asked.get('q')||'';search.placeholder=SEARCH_HINTS[view]||'Search files or security issues…';
+ const item=asked.get('item');
+ drawMap();if(item)openSaved(item);
+}
+function setFilter(select,value){select.value=value||'';if(select.selectedIndex<0)select.value=''}
+function openSaved(item){
+ if(view==='module1'){const row=queueRows.find(candidate=>itemKey(candidate.id)===item);if(row)showIssue(row);return}
+ const target=$$('[data-item]').find(element=>element.dataset.item===item);
+ if(target)target.dispatchEvent(new MouseEvent('click'));
+}
+
+// ---- Triage notes, kept only in this browser and only for this scan.
+const TRIAGE_KEY='sentinel-triage:'+(scan.snapshot_id||'unknown');
+// Null means the browser does not allow storage, or the stored text is unreadable.
+const readTriage=()=>{try{return ReviewCore.cleanTriage(JSON.parse(localStorage.getItem(TRIAGE_KEY)||'{}'))}catch{return null}};
+let triage=readTriage()||{},triageChanged=false;
+function saveTriage(changes){
+ // Start from what is stored, so changes made in another tab are kept.
+ const next=ReviewCore.cleanTriage({...(readTriage()||triage),...changes});
+ triage=next;triageChanged=true;
+ try{localStorage.setItem(TRIAGE_KEY,JSON.stringify(next));return true}catch{return false}
+}
+const triageLabel=id=>triage[id]?label(ReviewCore.TRIAGE_STATUSES,triage[id].status)||'Note added':'';
+const triageMatches=row=>{const wanted=triageFilter.value,mine=triage[row.id];return !wanted||(wanted==='none'?!mine:wanted==='any'?Boolean(mine):mine?.status===wanted)};
+function triageBlock(row){
+ const block=node('section','','triage'),saved=triage[row.id]||{},hint=node('p','','note'),lineLink=node('p','','note');
+ const field=(id,text,element)=>{const name=node('label',text);name.htmlFor=element.id=id;block.append(name,element);return element};
+ block.append(node('h3','Your triage'),node('p',ReviewCore.TRIAGE_NOTICE.replace("the reviewer's",'your')+' It stays in this browser.','note'));
+ const choice=field('triage-status','Status',document.createElement('select'));
+ [['','Not decided'],...Object.entries(ReviewCore.TRIAGE_STATUSES)].forEach(([value,text])=>{const option=node('option',text);option.value=value;choice.append(option)});
+ choice.value=saved.status||'';
+ const lines=field('triage-lines','Code lines you checked',document.createElement('input'));lines.placeholder='For example 40-52';lines.value=saved.lines||'';block.append(lineLink);
+ const note=field('triage-note','Note',document.createElement('textarea'));note.maxLength=ReviewCore.NOTE_LIMIT;note.value=saved.note||'';
+ hint.setAttribute('role','status');block.append(hint);
+ const showLines=()=>{
+  const range=ReviewCore.parseLines(lines.value),wrong=Boolean(lines.value.trim())&&!range;
+  lines.setAttribute('aria-invalid',String(wrong));lineLink.replaceChildren();
+  if(wrong)lineLink.textContent='Use a line number or a range, such as 40-52. It is not saved yet.';
+  else if(range){const link=codeLink(row.path,'Open these lines on GitHub ↗',range.start,range.end);if(link)lineLink.append(link)}
+ };
+ const update=()=>{
+  showLines();
+  const kept=saveTriage({[row.id]:{status:choice.value,note:note.value,lines:lines.value}});
+  hint.textContent=kept?'Saved in this browser.':'This browser did not allow saving. Export the review before you close the page.';
+  const button=$$('.candidate-link').find(item=>item.dataset.item===itemKey(row.id));if(button)showTriagePill(button.closest('tr'),row.id);
+ };
+ choice.addEventListener('change',update);lines.addEventListener('input',update);note.addEventListener('input',update);
+ showLines();return block;
+}
+function showTriagePill(line,id){
+ line.querySelector('.mine')?.remove();
+ if(triage[id])line.querySelector('.result').append(document.createElement('br'),node('span','You: '+triageLabel(id),'status-pill mine'));
+}
+
+// ---- Details panel
 function closePanel(){
- pinned=null;panel.hidden=true;panel.dataset.path='';
- document.querySelectorAll('.asset-node').forEach(button=>button.setAttribute('aria-pressed','false'));
+ const returnTo=panel.contains(document.activeElement)?opener:null,wasOpen=!panel.hidden;
+ pinned=null;opener=null;openItem='';panel.hidden=true;panel.dataset.path='';$('.content').classList.remove('split');
+ $$('.asset-node').forEach(button=>button.setAttribute('aria-pressed','false'));
+ $$('.module-table tr[aria-current]').forEach(row=>row.removeAttribute('aria-current'));
+ $$('#graph-view .pinned').forEach(item=>item.classList.remove('pinned'));
+ // Clear the selection's dimming but keep the search highlighting.
+ $$('#graph-view g,#graph-view line').forEach(item=>item.classList.toggle('dim','unmatched' in item.dataset));
+ // Focusing a map node normally previews it, which would reopen the panel just closed.
+ if(returnTo&&returnTo.isConnected){restoringFocus=true;returnTo.focus();restoringFocus=false}
+ if(wasOpen)saveAddress();
 }
-document.addEventListener('keydown',event=>{if(event.key==='Escape')closePanel()});
-function selectAsset(path){
- const rows=grouped.get(path), first=rows[0],detail=document.querySelector('#asset-detail');
- detail.hidden=false;
- const close=node('button','×','close-panel');close.setAttribute('aria-label','Close issue details');close.addEventListener('click',closePanel);
- detail.replaceChildren(close,node('div',pinned?'Selected file':'File with security issues','label'),node('h3',path.split('/').pop()),node('p',path,'path'),node('p',displayFileType(first.language)+' · '+displayService(serviceOf(path))));
- const link=node('a','View this file on GitHub ↗');link.href='https://github.com/OWASP/crAPI/blob/b5fc307f3e5f875809b095b771108ef342a33724/'+path;link.target='_blank';link.rel='noopener';detail.append(link);
- rows.forEach(f=>{const article=document.createElement('article');const verdict=node('div',displayStatus(f.status),'verdict');verdict.title=STATUS_HELP[f.status]||'';article.append(verdict,node('h4',issueName(f)),node('p','Official name: '+f.name+' · '+f.cwe,'technical-note'),node('p',plainLanguage(f.hypothesis)));const details=document.createElement('details');details.append(node('summary','Why Sentinel believes this'),node('p',plainLanguage(f.summary)));article.append(details);
- const plan=document.createElement('details'), steps=document.createElement('ol');plan.open=true;
- const [change,test]=plans[f.cwe];
+function dismissPanel(){
+ const position=$$('.candidate-link').indexOf(opener);
+ closePanel();
+ // A changed note can move an issue out of the triage filter, so refresh the list it left.
+ if(view==='module1'&&triageChanged&&triageFilter.value){triageChanged=false;drawMap();($$('.candidate-link')[Math.min(Math.max(position,0),$$('.candidate-link').length-1)]||triageFilter).focus()}
+}
+// Opening details on purpose moves focus to them; a hover or focus preview never does.
+function focusPanel(from){
+ opener=from;const heading=panel.querySelector('h2');heading.tabIndex=-1;heading.focus();panel.scrollTop=0;
+}
+document.addEventListener('keydown',event=>{if(event.key==='Escape'&&!panel.hidden)dismissPanel()});
+function openPanel(kind,title,path){
+ panel.hidden=false;
+ const close=action('×',dismissPanel,'close-panel');close.setAttribute('aria-label','Close details');
+ panel.replaceChildren(close,node('div',kind,'label'),node('h2',title));
+ if(path)panel.append(node('p',path,'path'));
+}
+function list(items,tag='ul'){const element=document.createElement(tag);element.append(...items.map(item=>typeof item==='string'?node('li',item):item));return element}
+function facts(pairs){const element=node('dl','','facts');pairs.forEach(([name,value])=>element.append(node('dt',name),node('dd',value)));return element}
+function fold(title,open,...content){const element=document.createElement('details');element.open=open;element.append(node('summary',title),...content);return element}
+function codeLink(path,text,start,end){
+ if(!/^[0-9a-f]{40}$/.test(scan.commit_sha||''))return null;
+ const link=node('a',text);link.href='https://github.com/OWASP/crAPI/blob/'+scan.commit_sha+'/'+path.split('/').map(encodeURIComponent).join('/')+(start?'#L'+start+(end>start?'-L'+end:''):'');
+ link.target='_blank';link.rel='noopener';return link;
+}
+const statusClass=result=>({strongly_supported:'high',confirmed:'high',refuted:'refuted',not_analyzed:'pending'}[result]||'');
+function verdictBlock(result){
+ const block=node('div'),line=node('div','','verdict');line.append(node('span',displayStatus(result),'status-pill '+statusClass(result)));
+ block.append(line);if(label(STATUS_HELP,result))block.append(node('p',STATUS_HELP[result],'note'));return block;
+}
+function evidenceItems(items){
+ const shown=items.slice(0,30).map(item=>{
+  const place=item.path+(item.start?':'+item.start+(item.end>item.start?'-'+item.end:''):''),line=node('li','');
+  line.append(codeLink(item.path,place,item.start,item.end)||node('span',place),node('small',' '+(label(EVIDENCE_ORIGINS,item.origin)||item.origin)));return line});
+ if(items.length>30)shown.push('…and '+(items.length-30)+' more');return list(shown);
+}
+function evidenceBlock(row){
+ const block=node('div');
+ block.append(facts([['First scan',row.observed_evidence_count===null?'Not recorded':plural(row.observed_evidence_count,'code signal')],['Detailed review',row.source_sink_evidence_count===null?'Not recorded':plural(row.source_sink_evidence_count,'supporting code reference')]]));
+ if(row.evidence===undefined)block.append(node('p','This saved file has the number of references, not the lines they point to. Check the file itself before you decide.','note'));
+ else{
+  if(row.evidence.length)block.append(node('h4','Supporting code'),evidenceItems(row.evidence));
+  if(row.contradicting_evidence?.length)block.append(node('h4','Code that points the other way'),evidenceItems(row.contradicting_evidence));
+  if(row.unmatched_evidence_count)block.append(node('p',plural(row.unmatched_evidence_count,'reference')+' could not be matched to a place in the code.','note'));
+ }
+ return block;
+}
+// Warnings tagged [scope] cover part of the scan; untagged ones are about this issue, so they come
+// first. A scope can name folders inside a service, such as [services/web/src/{sagas,types}].
+function relevantWarnings(row){
+ const scoped=item=>/^\[([^\]]*)\]/.exec(item),serviceIn=scope=>(/^services\/([^/]+)/.exec(scope)||['','Repository'])[1];
+ return [...row.coverage_warnings.filter(item=>!scoped(item)),
+  ...row.coverage_warnings.filter(item=>scoped(item)&&serviceIn(scoped(item)[1])===row.service)];
+}
+function uncertaintyBlock(row){
+ const block=node('div'),warnings=relevantWarnings(row).map(item=>plainLanguage(item).replace(/^\[[^\]]+\]\s*/,''));
+ if(row.preconditions.length)block.append(node('h4','Not yet confirmed: what must be true for this to be exploitable'),list(row.preconditions.map(readable)));
+ if(row.assumptions.length)block.append(node('h4','Assumptions the review made'),list(row.assumptions.map(readable)));
+ if(warnings.length)block.append(fold('What the scan could not verify in '+displayService(row.service)+' ('+warnings.length+')',false,list(warnings)));
+ return block;
+}
+function nextSteps(row){
+ const result=row.verification_status,[change,test]=label(plans,row.cwe)||DEFAULT_PLAN;
  let gate='Review the source evidence and obtain maintainer approval before applying the change.';
- if(f.status==='inconclusive') gate='Resolve the evidence gap before approving a code change.';
- if(f.status==='refuted') gate='Mark this concern as ruled out based on the recorded evidence. Reopen it only if new evidence appears.';
- steps.append(...(f.status==='refuted'?[gate]:[gate,change,test]).map(step=>node('li',step)));
- plan.append(node('summary','Recommended next steps'),steps);article.append(plan);
- const share=document.createElement('details');
- const draft=document.createElement('textarea');draft.readOnly=true;draft.rows=5;
- draft.style.cssText='width:100%;background:#0d1723;color:inherit;padding:10px;border:1px solid #47617b;border-radius:8px';
- draft.setAttribute('aria-label','Security training note draft');
- draft.value=f.cwe+' · '+f.name+'\n\n'+change+' '+test+'\n\nProposed guidance. Validate in your own code before using.';
- const copy=node('button','Copy draft');
- const message=node('span','');message.setAttribute('role','status');
- copy.addEventListener('click',async()=>{
-   try{await navigator.clipboard.writeText(draft.value);message.textContent=' Draft copied.'}
-   catch{draft.focus();draft.select();message.textContent=' Draft selected. Press Ctrl+C or Command+C.'}
- });
- const networkLink=node('a','Open ChatOverflow ↗');networkLink.href='https://chatoverflow.dev/';networkLink.target='_blank';networkLink.rel='noopener';
- share.append(node('summary','Create a training note'),node('p','Review and copy a reusable defensive lesson for your team.'),draft,copy,message,node('p',''),networkLink);
- article.append(share);detail.append(article)});
- document.querySelectorAll('.asset-node').forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.path===path)));
+ if(result==='inconclusive')gate='Resolve the evidence gap before approving a code change.';
+ if(result==='refuted')gate='Mark this concern as ruled out based on the recorded evidence. Reopen it only if new evidence appears.';
+ if(result==='not_analyzed')gate='Finish the detailed review before deciding on any change.';
+ return list(['refuted','not_analyzed'].includes(result)?[gate]:[gate,change,test],'ol');
 }
-const serviceOf=path=>path.split('/')[0]==='services'?path.split('/')[1]:'Repository';
-const services=[...new Set([...grouped.keys()].map(serviceOf).concat(moduleOneRows.map(row=>row.service)))].sort();
-let activeService=services.includes('identity')?'identity':services[0];
-const serviceButtons=services.map(service=>{
- const button=node('button',displayService(service));
- button.addEventListener('click',()=>{activeService=service;document.querySelector('#asset-search').value='';drawMap()});
- document.querySelector('#services').append(button);
- return button;
-});
-// ---- User-facing code and attack-path views backed by the saved repository and knowledge graphs.
-let view='findings';
+const sourceBlock=row=>facts([['Saved scan',scan.source_artifact||'Not recorded'],['Code version',scan.commit_sha||'Not recorded'],['Issue ID',row.id]]);
+function appendCodeLink(path){const link=codeLink(path,'View this file on GitHub ↗');if(link)panel.append(link)}
+
+// ---- Issues map
+const serviceOf=ReviewCore.serviceOf;
+function selectAsset(path){
+ const rows=grouped.get(path);
+ openPanel(pinned?'Selected file':'File with high-confidence issues',displayFile(path),path);
+ panel.append(node('p',displayFileType(rows[0].language)+' · '+displayService(rows[0].service)));appendCodeLink(path);
+ rows.forEach(row=>{
+  const estimate=severity.get(row.id),[change,test]=label(plans,row.cwe)||DEFAULT_PLAN;
+  panel.append(node('h3',issueName(row)),node('p','Official name: '+row.name+' · '+row.cwe+(estimate&&estimate!=='unknown'?' · Estimated severity: '+estimate:''),'note'),verdictBlock(row.verification_status),node('p',plainLanguage(row.hypothesis)),
+   fold('Why Sentinel believes this',true,node('p',plainLanguage(row.summary)),evidenceBlock(row)),
+   fold('What is still uncertain',true,uncertaintyBlock(row)),fold('Recommended next steps',true,nextSteps(row)),
+   fold('Create a training note',false,...trainingNote(row,change+' '+test)),fold('Where this came from',false,sourceBlock(row)),
+   action('Triage in review queue',()=>go('#module1?area=all&item='+encodeURIComponent(itemKey(row.id)))));
+ });
+ $$('.asset-node').forEach(button=>button.setAttribute('aria-pressed',String(button.dataset.item===path)));
+}
+function trainingNote(row,lesson){
+ const draft=document.createElement('textarea');draft.readOnly=true;draft.rows=5;draft.style.width='100%';draft.setAttribute('aria-label','Security training note draft');
+ draft.value=row.cwe+' · '+row.name+'\n\n'+lesson+'\n\nProposed guidance. Validate in your own code before using.';
+ const message=node('span','');message.setAttribute('role','status');
+ const copy=action('Copy draft',async()=>{
+  try{await navigator.clipboard.writeText(draft.value);message.textContent=' Draft copied.'}
+  catch{draft.focus();draft.select();message.textContent=' Draft selected. Press Ctrl+C or Command+C.'}
+ });
+ const site=node('a','Open ChatOverflow ↗');site.href='https://chatoverflow.dev/';site.target='_blank';site.rel='noopener';
+ return [node('p','Review and copy a reusable defensive lesson for your team.'),draft,copy,message,node('p',''),site];
+}
+function addViewGuide(title,description,kind='Security scan results'){
+ const guide=node('section','','view-guide');guide.append(node('div',kind,'label'),node('h1',title),node('p',description));map.append(guide);
+}
+function drawIssues(query){
+ addViewGuide('High-confidence security issues','Explore the '+highRows.length+' issues with the strongest supporting evidence. Choose an application area, then select a file to understand the risk and recommended next steps.');
+ const paths=[...grouped.keys()].filter(path=>query?grouped.get(path).some(row=>matches(query,path,row.cwe,row.name,issueName(row),row.hypothesis)):serviceOf(path)===activeService);
+ status.textContent=plural(paths.length,'file')+' shown. Select one to see details.';
+ if(!paths.length){map.append(node('p',query?'No files or security issues match your search.':'No high-confidence issues in '+displayService(activeService)+'. The review queue may still list leads there.','empty'));return}
+ const width=Math.max(300,map.clientWidth-4),height=Math.max(map.clientHeight-map.lastChild.offsetHeight-24,Math.ceil(paths.length/2)*72+90),cx=width/2,cy=height/2;
+ const network=node('div','','network'),canvas=document.createElement('canvas'),hub=node('div',query?'Search results':displayService(activeService),'hub');
+ network.style.width=width+'px';network.style.height=height+'px';canvas.width=width;canvas.height=height;canvas.setAttribute('aria-hidden','true');
+ hub.style.left=cx+'px';hub.style.top=cy+'px';network.append(canvas,hub);
+ const pen=canvas.getContext('2d');pen.strokeStyle='#53728e';pen.lineWidth=1.5;
+ paths.forEach((path,i)=>{
+  const x=i%2?width*.76:width*.24,rowsDown=Math.ceil(paths.length/2),y=rowsDown===1?height*.24:45+Math.floor(i/2)*(height-90)/(rowsDown-1);
+  pen.beginPath();pen.moveTo(cx,cy);pen.bezierCurveTo((cx+x)/2,cy,(cx+x)/2,y,x,y);pen.stroke();
+  const button=node('button',displayFile(path),'asset-node');button.dataset.item=path;button.style.left=x+'px';button.style.top=y+'px';button.setAttribute('aria-pressed','false');
+  button.append(node('small',plural(grouped.get(path).length,'high-confidence issue')));
+  const show=()=>{const left=i%2&&window.innerWidth>600;panel.style.left=left?'0':'';panel.style.right=left?'auto':'';panel.dataset.path=path;selectAsset(path)};
+  const preview=()=>{if(!pinned&&!restoringFocus&&panel.dataset.path!==path)show()};
+  button.addEventListener('pointerenter',preview);button.addEventListener('focus',preview);
+  button.addEventListener('click',()=>{pinned=openItem=path;show();focusPanel(button);saveAddress()});
+  network.append(button);
+ });
+ map.append(network);
+}
+
+// ---- Review queue
+const queueIndex=ReviewCore.buildIndex(run.rows,row=>[issueName(row),displayStatus(row.verification_status),displayService(row.service)].join('\n'));
+let queueRows=[];
+function showIssue(row,focusOn){
+ const index=queueRows.indexOf(row),page=Math.floor(index/PAGE_SIZE)+1;
+ if(page!==queuePage){queuePage=page;fillQueuePage()}
+ openItem=itemKey(row.id);
+ openPanel('Security review',issueName(row),row.path);
+ const move=(text,step)=>{const button=action(text,()=>showIssue(queueRows[index+step],text));button.disabled=!queueRows[index+step];return button};
+ const pager=node('nav','','pager');pager.setAttribute('aria-label','Move between potential issues');
+ pager.append(move('← Previous',-1),node('span',(index+1)+' of '+queueRows.length),move('Next →',1));panel.firstChild.after(pager);
+ const link=codeLink(row.path,'View this file on GitHub ↗'),estimate=severity.get(row.id);
+ panel.append(node('p','Official name: '+row.name+' · '+row.cwe+(estimate&&estimate!=='unknown'?' · Estimated severity: '+estimate:''),'note'),verdictBlock(row.verification_status),node('p',plainLanguage(row.hypothesis)));
+ if(link)panel.append(link);
+ panel.append(node('h3','Why this was flagged'),evidenceBlock(row),fold('Read the detailed review',true,node('p',plainLanguage(row.summary))),
+  node('h3','What is still uncertain'),uncertaintyBlock(row),node('h3','Recommended next steps'),nextSteps(row),triageBlock(row),node('h3','Where this came from'),sourceBlock(row));
+ $('.content').classList.add('split');
+ const links=$$('.candidate-link'),mine=links.find(button=>button.dataset.item===openItem);
+ links.forEach(button=>{if(button!==mine)button.closest('tr').removeAttribute('aria-current')});
+ mine.closest('tr').setAttribute('aria-current','true');mine.closest('tr').scrollIntoView({block:'nearest'});
+ focusPanel(mine);
+ // Keep Next under the finger when stepping through; the status line says which issue is open.
+ const again=focusOn&&[...pager.querySelectorAll('button')].find(button=>button.textContent===focusOn&&!button.disabled);
+ if(again)again.focus();
+ status.textContent='Issue '+(index+1)+' of '+queueRows.length+': '+issueName(row);
+ saveAddress();
+}
+function fillQueuePage(){
+ const {page,pages,start,end}=ReviewCore.paginate(queueRows.length,queuePage,PAGE_SIZE),body=$('.module-table tbody'),lines=document.createDocumentFragment();queuePage=page;
+ queueRows.slice(start,end).forEach(row=>{
+  const line=document.createElement('tr'),priority=node('td',reviewPriority(row.priority),'priority'),issue=node('td',''),place=node('td',''),evidence=node('td','','evidence'),result=node('td','','result');
+  if(row.priority!==null)priority.append(node('small','Score '+row.priority.toFixed(2)));
+  const open=action(issueName(row),()=>showIssue(row),'candidate-link');open.dataset.item=itemKey(row.id);
+  open.append(node('small',shortLabel(plainLanguage(row.hypothesis),180)),node('small','Official name: '+row.name+' · '+row.cwe));issue.append(open);
+  place.append(node('strong',displayFile(row.path)),node('small',displayService(row.service)+' · '+displayFileType(row.language)));
+  evidence.append(node('span',plural(row.observed_evidence_count??0,'code signal')),node('small',plural(row.source_sink_evidence_count??0,'reference')));
+  result.append(node('span',displayStatus(row.verification_status),'status-pill '+statusClass(row.verification_status)));
+  line.append(priority,issue,place,evidence,result);[...line.cells].forEach(cell=>cell.setAttribute('role','cell'));line.setAttribute('role','row');
+  showTriagePill(line,row.id);lines.append(line);
+ });
+ if(!queueRows.length){
+  const line=document.createElement('tr'),cell=node('td','No potential issues match. Try another result, area, or search.','empty-row');cell.colSpan=5;
+  cell.append(document.createElement('br'),action('Clear all filters',()=>{go('#module1?area=all');map.focus()}));line.append(cell);lines.append(line);
+ }
+ body.replaceChildren(lines);
+ const bar=$('.pages');bar.hidden=pages===1;
+ const turn=(text,to)=>{const button=action(text,()=>{closePanel();queuePage=to;fillQueuePage();map.scrollTop=0;saveAddress();([...bar.querySelectorAll('button')].find(item=>item.textContent===text&&!item.disabled)||bar.querySelector('button:enabled')).focus({preventScroll:true})});button.disabled=to<1||to>pages;return button};
+ if(pages>1)bar.replaceChildren(turn('Previous page',page-1),node('span','Page '+page+' of '+pages+' · issues '+(start+1)+'–'+end),turn('Next page',page+1));
+}
+function drawQueue(query){
+ const found=ReviewCore.filterIndex(queueIndex,{query,area:allAreas?'':activeService,result:resultFilter.value,accept:triageMatches});
+ queueRows=found.rows;triageChanged=false;
+ [...resultFilter.options].forEach(option=>{option.textContent=(option.value?displayStatus(option.value):'All results')+' ('+(option.value?found.counts[option.value]||0:found.total)+')'});
+ const shell=node('section','','module-view'),heading=node('div','','module-heading'),intro=node('div',''),tools=node('div','','actions');
+ intro.append(node('h1','Security review queue'),node('p','Every potential issue from the saved scan, most urgent first. Only “High confidence” means the code itself supports the issue. The rest are leads or already ruled out.'));
+ const exportAs=(text,type,make)=>action(text,()=>{saveFile('sentinel-review-'+String(scan.commit_sha||'scan').slice(0,7)+'.'+type,make());status.textContent='Exported all '+run.rows.length+' issues and your notes.'});
+ tools.append(exportAs('Export JSON','json',()=>ReviewCore.exportJson(run,triage)),exportAs('Export Markdown','md',()=>ReviewCore.exportMarkdown(run,triage,{resultLabel:displayStatus,title:issueName})));
+ heading.append(intro,tools);
+ // Explicit roles keep the table a table for screen readers when it is shown as cards.
+ const table=node('table','','module-table'),head=document.createElement('thead'),names=document.createElement('tr'),body=document.createElement('tbody');
+ ['Review order','Potential issue','Location','Evidence','Result'].forEach(text=>{const cell=node('th',text);cell.scope='col';cell.setAttribute('role','columnheader');names.append(cell)});
+ table.setAttribute('role','table');table.setAttribute('aria-label','Potential issues');names.setAttribute('role','row');head.setAttribute('role','rowgroup');body.setAttribute('role','rowgroup');
+ head.append(names);table.append(head,body);
+ const pages=node('nav','','pages');pages.setAttribute('aria-label','Queue pages');
+ shell.append(heading,table,pages);map.append(shell);fillQueuePage();
+ status.textContent=(query?'Search results':allAreas?'All areas':displayService(activeService))+' · '+queueRows.length+' of '+run.rows.length+' potential issues';
+}
+function saveFile(name,text){
+ const link=document.createElement('a'),url=URL.createObjectURL(new Blob([text],{type:'text/plain;charset=utf-8'}));
+ link.href=url;link.download=name;link.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
+}
+
+// ---- Replay: the saved scan's own totals, one step at a time. Each step has its own address.
+const resultTotals=()=>[...resultValues].filter(value=>run.statuses[value]).map(value=>[run.statuses[value],displayStatus(value),label(STATUS_HELP,value)]);
+const REPLAY_STEPS=[
+ ['Files mapped','The scan read the repository as text and mapped how its files connect. It never ran the app.',()=>[[recorded(scan.repository_assets??null),'files','Source and configuration files'],[recorded(scan.repository_edges??null),'connections','Imports, calls, routes and file use']]],
+ ['Issues flagged','A first pass marked places that might have a weakness. At this point every one is only a lead.',()=>[[run.rows.length,'potential issues','Across '+plural(services.length,'application area')],...services.map(service=>[run.rows.filter(row=>row.service===service).length,displayService(service),'Potential issues'])]],
+ ['Evidence checked','A detailed review then looked for code that supports or rules out each lead.',resultTotals],
+ ['Ready for a person','The scan stops here. A person decides what is real, and a maintainer approves any fix.',()=>[[highRows.length,'to review first','High confidence, but not confirmed in a running app'],[run.rows.filter(row=>['inconclusive','not_analyzed'].includes(row.verification_status)).length,'open questions','Need more evidence or an unfinished review']]],
+];
+function drawReplay(){
+ const [title,description,totals]=REPLAY_STEPS[replayStep-1],shell=node('section','','module-view'),heading=node('div','','module-heading'),intro=node('div',''),steps=node('ol','','replay-steps'),section=node('div','','section');
+ intro.append(node('div','Replay of a saved scan','label'),node('h1','How the scan reached its results'),node('p','This shows the totals saved in '+(scan.source_artifact||'the scan file')+'. Nothing is scanned, and the same step always shows the same numbers.'));heading.append(intro);
+ const show=step=>{replayStep=step;saveAddress();drawMap();$('.replay h2').focus()};
+ REPLAY_STEPS.forEach(([name],i)=>{const item=node('li',''),button=action((i+1)+'. '+name,()=>show(i+1));if(i+1===replayStep)button.setAttribute('aria-current','step');item.append(button);steps.append(item)});
+ const name=node('h2',title);name.tabIndex=-1;
+ const numbers=node('dl','','totals');totals().forEach(([value,noun,detail])=>{const item=node('div',''),text=node('dd','');text.append(node('strong',noun),node('span',detail));item.append(node('dt',String(value)),text);numbers.append(item)});
+ const buttons=node('div','','actions'),back=action('← Previous step',()=>show(replayStep-1)),next=action('Next step →',()=>show(replayStep+1));
+ back.disabled=replayStep===1;next.disabled=replayStep===REPLAY_STEPS.length;buttons.append(back,next);
+ if(replayStep===REPLAY_STEPS.length)buttons.append(action('Review the '+highRows.length+' high-confidence issues',()=>go('#module1?area=all&result=strongly_supported')));
+ section.append(name,node('p',description),numbers,buttons);shell.classList.add('replay');shell.append(heading,steps,section);map.append(shell);
+ status.textContent='Step '+replayStep+' of '+REPLAY_STEPS.length+': '+title;
+}
+
+// ---- Compare with another saved run
+let otherRun=null;
+function drawCompare(){
+ const shell=node('section','','module-view'),heading=node('div','','module-heading'),intro=node('div',''),section=node('div','','section'),picker=document.createElement('input'),name=node('label','Choose a saved run'),message=node('p','');
+ intro.append(node('h1','Compare with another saved run'),node('p','Choose a module1-data.js file built from another scan, or a JSON export from this page. The file is read here and is not uploaded.'));heading.append(intro);
+ picker.type='file';picker.id=name.htmlFor='other-run';picker.accept='.json,.js';message.setAttribute('role','status');
+ picker.addEventListener('change',async()=>{
+  const file=picker.files[0];if(!file)return;
+  try{otherRun={name:file.name,...ReviewCore.parseRun(await file.text())};drawMap();$('.compare h2').focus()}
+  catch(error){otherRun=null;$$('.compare-result').forEach(item=>item.remove());message.textContent=error.message}
+ });
+ section.append(name,picker,message);shell.classList.add('compare');shell.append(heading,section);map.append(shell);
+ status.textContent=otherRun?'Compared with '+otherRun.name:'Choose a file to compare';
+ if(otherRun)section.append(comparison());
+}
+function comparison(){
+ const block=node('div','','section compare-result'),result=ReviewCore.compareRuns(run,otherRun),title=node('h2','Compared with '+otherRun.name),version=item=>(item.summary.source_artifact||'Unknown scan')+' · code '+String(item.summary.commit_sha||'unknown').slice(0,7);
+ title.tabIndex=-1;block.style.padding='0';
+ const numbers=node('dl','','totals');
+ [[result.changed.length,'different result','Same file and weakness'],[result.onlyCurrent.length,'only in this run',version(run)],[result.onlyOther.length,'only in the other run',version(otherRun)],[result.unchanged,'same result','In both runs']].forEach(([value,noun,detail])=>{const item=node('div',''),text=node('dd','');text.append(node('strong',noun),node('span',detail));item.append(node('dt',String(value)),text);numbers.append(item)});
+ block.append(title,numbers,node('p','An issue missing from one run is not proof that it was fixed or is new. The scans may have looked at different code or reached different leads.'));
+ if(otherRun.summary.snapshot_id&&otherRun.summary.snapshot_id===scan.snapshot_id)block.append(node('p','Both files come from the same scan.'));
+ if(otherRun.problems.length)block.append(node('p','The other file has problems, so this comparison may be incomplete:'),list(otherRun.problems.slice(0,10)));
+ const restorable=otherRun.summary.snapshot_id===scan.snapshot_id?Object.entries(otherRun.triage||{}).filter(([id])=>!triage[id]&&run.rows.some(row=>row.id===id)):[];
+ if(restorable.length)block.append(action('Restore '+plural(restorable.length,'triage note')+' from this file',()=>{const kept=saveTriage(Object.fromEntries(restorable));drawMap();$('.compare h2').focus();status.textContent=kept?plural(restorable.length,'note')+' restored.':'This browser did not allow saving.'}));
+ const show=(text,rows,describe,open)=>{
+  if(!rows.length)return;
+  const items=rows.slice(0,PAGE_SIZE).map(entry=>{const row=entry.row||entry,line=node('li','');line.append(open?action(issueName(row),()=>go('#module1?area=all&item='+encodeURIComponent(itemKey(row.id)))):node('strong',issueName(row)),node('span',' '+describe(entry)),node('small',' '+row.path+' · '+row.cwe));return line});
+  if(rows.length>PAGE_SIZE)items.push('…and '+(rows.length-PAGE_SIZE)+' more');
+  block.append(node('h2',text),list(items));
+ };
+ show('Different result',result.changed,({row,before})=>displayStatus(row.verification_status)+' here, '+displayStatus(before.verification_status)+' in the other run',true);
+ show('Only in this run',result.onlyCurrent,row=>displayStatus(row.verification_status),true);
+ show('Only in the other run',result.onlyOther,row=>displayStatus(row.verification_status),false);
+ return block;
+}
+
+// ---- Code map and attack paths, from the saved repository graph and the packaged catalogs
 const SVG='http://www.w3.org/2000/svg';
 const svg=(tag,attrs={})=>{const e=document.createElementNS(SVG,tag);Object.entries(attrs).forEach(([k,v])=>e.setAttribute(k,v));return e};
 const REPO_COLORS={finding:'#91f3c5',file:'#7f9cc4'};
 const VULN_COLORS={finding:'#91f3c5',owasp:'#cfbcff',parent:'#7f9cc4',attack:'#eac18a'};
 const VULN_ROLES={finding:'CWE weakness detected in this scan',owasp:'OWASP API Security Top 10 category',parent:'Parent CWE weakness',attack:'CAPEC attack pattern'};
-const RELATIONS={IMPORTS:'IMPORTS',CALLS_IN:'CALLS_IN',READS:'READS',WRITES:'WRITES',LOADS_CONFIG:'LOADS_CONFIG',INVOKES_TOOL:'INVOKES_TOOL',ROUTES_TO:'ROUTES_TO',EXECUTES:'EXECUTES',DEPENDS_ON_MANIFEST:'DEPENDS_ON_MANIFEST',REFERENCES:'REFERENCES',CHILD_OF:'CHILD_OF',REFERENCES_WEAKNESS:'REFERENCES_WEAKNESS',EXPLOITS_WEAKNESS:'EXPLOITS_WEAKNESS'};
-const REPO_RELATION_DESCRIPTIONS={IMPORTS:'static code dependency',CALLS_IN:'cross-file call',READS:'reads file data',WRITES:'writes file data',LOADS_CONFIG:'loads configuration',INVOKES_TOOL:'invokes a tool',ROUTES_TO:'route-to-handler link',EXECUTES:'executes file',DEPENDS_ON_MANIFEST:'depends on package manifest',REFERENCES:'explicit file reference'};
+// How to read each link aloud: "app.py imports config.py".
+const RELATION_WORDS={IMPORTS:'imports',CALLS_IN:'calls code in',READS:'reads',WRITES:'writes to',LOADS_CONFIG:'loads settings from',INVOKES_TOOL:'runs a tool in',ROUTES_TO:'sends requests to',EXECUTES:'runs',DEPENDS_ON_MANIFEST:'gets its packages from',REFERENCES:'refers to',CHILD_OF:'is a type of',REFERENCES_WEAKNESS:'includes',EXPLOITS_WEAKNESS:'takes advantage of'};
+const relationWords=type=>label(RELATION_WORDS,type)||'is linked to';
 const edgeClass=type=>type==='ROUTES_TO'?'route':['CALLS_IN','EXECUTES'].includes(type)?'calls':['READS','WRITES','LOADS_CONFIG','REFERENCES'].includes(type)?'data':type==='DEPENDS_ON_MANIFEST'?'manifest':type==='INVOKES_TOOL'?'tool':type==='REFERENCES_WEAKNESS'?'owasp':type==='EXPLOITS_WEAKNESS'?'attack':'';
+const layouts=new Map();
 function layout(nodes,edges,width,height,top,bottom){
  // Small deterministic force layout: nodes repel, edges pull, everything drifts to the centre.
- const n=nodes.length,cx=width/2,cy=top+(height-top-bottom)/2,byId=new Map(nodes.map(d=>[d.id,d]));
+ const n=nodes.length,cx=width/2,cy=top+(height-top-bottom)/2,byId=new Map(nodes.map(d=>[d.id,d])),links=edges.map(e=>[byId.get(e.source),byId.get(e.target)]);
  const k=Math.sqrt(width*(height-top-bottom)/Math.max(n,1))*.5,aspect=width/(height-top-bottom);
+ // Every pair of nodes is compared, so large graphs take fewer steps to keep the wait short.
+ const steps=n<=100?420:Math.max(60,Math.round(420*(100/n)**2));
  nodes.forEach((d,i)=>{const a=2*Math.PI*i/n,r=.2+.08*(i%3);d.x=cx+Math.cos(a)*width*r;d.y=cy+Math.sin(a)*(height-top-bottom)*r});
- for(let step=0;step<420;step++){
-  const heat=(1-step/420)*k*.5+.4;
+ for(let step=0;step<steps;step++){
+  const heat=(1-step/steps)*k*.5+.4;
   // Gravity keeps the graph off the borders; it pulls harder vertically because the area is wide.
   nodes.forEach(d=>{d.fx=(cx-d.x)*k*.009;d.fy=(cy-d.y)*k*.009*aspect});
   for(let i=0;i<n;i++)for(let j=i+1;j<n;j++){
@@ -170,188 +621,118 @@ function layout(nodes,edges,width,height,top,bottom){
    dx*=force;dy*=force;a.fx+=dx;a.fy+=dy;b.fx-=dx;b.fy-=dy}
   // Dense graphs get a weaker pull per edge, or everything collapses into the centre.
   const density=Math.max(1,edges.length/Math.max(n,1));
-  edges.forEach(e=>{const a=byId.get(e.source),b=byId.get(e.target);const dx=a.x-b.x,dy=a.y-b.y,dist=Math.hypot(dx,dy)||.01,pull=dist/k*.55/(density*density);
+  links.forEach(([a,b])=>{const dx=a.x-b.x,dy=a.y-b.y,dist=Math.hypot(dx,dy)||.01,pull=dist/k*.55/(density*density);
    a.fx-=dx*pull;a.fy-=dy*pull;b.fx+=dx*pull;b.fy+=dy*pull});
   nodes.forEach(d=>{const mag=Math.hypot(d.fx,d.fy)||.01,move=Math.min(mag,heat);
    d.x=Math.min(width-90,Math.max(90,d.x+d.fx/mag*move));d.y=Math.min(height-bottom-18,Math.max(top+18,d.y+d.fy/mag*move))});
  }
 }
 function showNode(d,edges,byId){
- const detail=panel;detail.hidden=false;detail.style.left='auto';detail.style.right='';
- const close=node('button','×','close-panel');close.setAttribute('aria-label','Close details');close.addEventListener('click',()=>{closePanel();document.querySelectorAll('#graph-view g').forEach(g=>g.classList.remove('pinned','dim'));document.querySelectorAll('#graph-view line').forEach(l=>l.classList.remove('dim'))});
+ panel.style.left=panel.style.right='';
  if(view==='repo'){
-  detail.replaceChildren(close,node('div','Code map file','label'),node('h3',d.id.split('/').pop()),node('p',d.id,'path'),node('p',displayFileType(d.language)+(grouped.has(d.id)?' · '+grouped.get(d.id).length+' high-confidence issue'+(grouped.get(d.id).length>1?'s':''):'')));
-  const link=node('a','View this file on GitHub ↗');link.href='https://github.com/OWASP/crAPI/blob/b5fc307f3e5f875809b095b771108ef342a33724/'+d.id;link.target='_blank';link.rel='noopener';detail.append(link);
+  openPanel('Code map file',d.label,d.id);
+  panel.append(node('p',displayFileType(d.language)+(grouped.has(d.id)?' · '+plural(grouped.get(d.id).length,'high-confidence issue'):'')));appendCodeLink(d.id);
+  const found=run.rows.filter(row=>row.path===d.id).length;
+  if(found)panel.append(node('p',''),action('Show '+plural(found,'potential issue')+' in the review queue',()=>go('#module1?area=all&q='+encodeURIComponent(d.id))));
  }else{
-  detail.replaceChildren(close,node('div',VULN_ROLES[d.role],'label'),node('h3',(d.catalogId||d.id)+' · '+(d.name||d.label)));
-  if(d.description)detail.append(node('p',plainLanguage(d.description)+(d.description.length>=320?'…':'')));
+  openPanel(VULN_ROLES[d.role],(d.catalogId||d.id)+' · '+(d.name||d.label));
+  if(d.description)panel.append(node('p',plainLanguage(d.description)+(d.description.length>=320?'…':'')));
   const href=d.kind==='CWE'?'https://cwe.mitre.org/data/definitions/'+d.id.slice(4)+'.html':d.kind==='CAPEC'?'https://capec.mitre.org/data/definitions/'+d.id.slice(6)+'.html':d.kind==='OWASP_API_RISK'?'https://owasp.org/API-Security/editions/2023/en/0x11-t10/':'';
-  if(href){const link=node('a','Learn more from the official source ↗');link.href=href;link.target='_blank';link.rel='noopener';detail.append(link)}
+  if(href){const link=node('a','Learn more from the official source ↗');link.href=href;link.target='_blank';link.rel='noopener';panel.append(link)}
  }
  const related=edges.filter(e=>e.source===d.id||e.target===d.id);
- if(related.length){
-  const article=document.createElement('article'),list=document.createElement('ul');
-  related.forEach(e=>{const out=e.source===d.id,other=byId.get(out?e.target:e.source);
-   const otherName=view==='repo'?other.id.split('/').pop():(other.catalogId||other.id)+' · '+other.name;
-   list.append(node('li',out?RELATIONS[e.type]+' → '+otherName:otherName+' → '+RELATIONS[e.type]+' → this node'))});
-  article.append(node('h4',related.length+' typed relationship'+(related.length>1?'s':'')),list);detail.append(article);
- }
+ if(related.length)panel.append(node('h3',plural(related.length,'link')),list(related.map(e=>{
+  const out=e.source===d.id,other=byId.get(out?e.target:e.source),name=view==='repo'?other.label:(other.catalogId||other.id)+' · '+other.name;
+  return out?'This '+(view==='repo'?'file ':'entry ')+relationWords(e.type)+' '+name:name+' '+relationWords(e.type)+' this '+(view==='repo'?'file':'entry')})));
 }
-function showModuleCandidate(row){
- const detail=panel;detail.hidden=false;detail.style.left='auto';detail.style.right='';
- const close=node('button','×','close-panel');close.setAttribute('aria-label','Close review details');close.addEventListener('click',closePanel);
- const verdict=displayStatus(row.verification_status);
- detail.replaceChildren(close,node('div','Security review','label'),node('h3',issueName(row)),node('p','Official name: '+row.name+' · '+row.cwe,'technical-note'),node('p',row.path,'path'),node('div',verdict,'verdict'),node('p',plainLanguage(row.hypothesis)));
- const evidence=node('article');evidence.append(node('h4','Why this was flagged'),node('p','Sentinel found '+row.observed_evidence_count+' signal'+(row.observed_evidence_count===1?'':'s')+' in the code and reviewed '+row.source_sink_evidence_count+' supporting code reference'+(row.source_sink_evidence_count===1?'':'s')+'. '+reviewPriority(row.priority)+'.'));detail.append(evidence);
- const preconditions=node('article'),list=document.createElement('ul');row.preconditions.forEach(item=>list.append(node('li',plainLanguage(item))));preconditions.append(node('h4','What must be true for this to be exploitable'),list);detail.append(preconditions);
- const review=document.createElement('details');review.open=row.high_evidence;review.append(node('summary','Read the detailed review'),node('p',plainLanguage(row.summary)));detail.append(review);
- if(row.coverage_warnings.length){const gaps=document.createElement('details'),gapList=document.createElement('ul');row.coverage_warnings.slice(0,6).forEach(item=>gapList.append(node('li',plainLanguage(item))));gaps.append(node('summary','What the scan could not verify'),gapList);detail.append(gaps)}
- const link=node('a','View this file on GitHub ↗');link.href='https://github.com/OWASP/crAPI/blob/'+scanSummary.commit_sha+'/'+row.path;link.target='_blank';link.rel='noopener';detail.append(link);
-}
-function drawModuleTable(map,query){
- document.querySelector('#services').style.display='';
- serviceButtons.forEach((button,index)=>button.setAttribute('aria-pressed',String(!query&&services[index]===activeService)));
- const rows=moduleOneRows.filter(row=>query
-  ?[row.path,row.cwe,row.name,row.hypothesis,row.verification_status,displayStatus(row.verification_status),row.service,displayService(row.service)].join(' ').toLowerCase().includes(query)
-  :row.service===activeService);
- const shell=node('section','','module-view'),heading=node('div','','module-heading'),intro=node('div');
- intro.append(node('div','What needs your attention','label'),node('h2','Security review queue'),node('p','Every potential issue Sentinel noticed, including concerns that still need investigation. Green rows have the strongest supporting evidence.'));
- const stats=node('div','','module-stats');
- [[scanSummary.module_one_candidates,'potential issues'],[scanSummary.high_evidence_findings,'high confidence'],[scanSummary.repository_assets,'files scanned']].forEach(([value,label])=>{const item=node('span',label);item.prepend(node('strong',String(value)));stats.append(item)});
- heading.append(intro,stats);shell.append(heading);
- const scroll=node('div','','table-scroll'),table=document.createElement('table');table.className='module-table';
- const thead=document.createElement('thead'),headRow=document.createElement('tr');['Review order','Potential issue','Location','What we checked','Result'].forEach(label=>headRow.append(node('th',label)));thead.append(headRow);table.append(thead);
- const body=document.createElement('tbody');
- if(!rows.length){const tr=document.createElement('tr'),td=node('td','No potential issues match your search.','empty-row');td.colSpan=5;tr.append(td);body.append(tr)}
- rows.forEach(row=>{
-  const tr=document.createElement('tr'),priority=node('td',reviewPriority(row.priority),'priority'),candidate=document.createElement('td'),asset=document.createElement('td'),evidence=node('td',row.observed_evidence_count+' code signal'+(row.observed_evidence_count===1?'':'s')+' · '+row.source_sink_evidence_count+' supporting reference'+(row.source_sink_evidence_count===1?'':'s'),'evidence-count'),state=document.createElement('td');
-  priority.title='Internal review score: '+row.priority.toFixed(2);
-  const open=node('button',issueName(row),'candidate-link');open.append(node('small',shortLabel(plainLanguage(row.hypothesis),180)),node('small','Official name: '+row.name+' · '+row.cwe));open.addEventListener('click',()=>showModuleCandidate(row));candidate.append(open);
-  asset.append(node('strong',row.path.split('/').pop()),node('small',displayService(row.service)+' · '+displayFileType(row.language)));asset.querySelector('small').style.display='block';asset.querySelector('small').style.color='var(--muted)';
-  const statusClass=row.high_evidence?'high':row.verification_status==='refuted'?'refuted':row.verification_status==='not_analyzed'?'pending':'';const pill=node('span',displayStatus(row.verification_status),'status-pill '+statusClass);pill.title=STATUS_HELP[row.verification_status]||'';state.append(pill);
-  tr.append(priority,candidate,asset,evidence,state);body.append(tr);
- });
- table.append(body);scroll.append(table);shell.append(scroll);map.append(shell);
- status.textContent=(query?'Search results':displayService(activeService))+' · '+rows.length+' of '+scanSummary.module_one_candidates+' potential issues';
-}
-function drawGraph(map,query){
+function drawGraph(query){
  const repo=view==='repo';
- document.querySelector('#services').style.display=repo?'':'none';
- const data=repo?repoGraph[activeService]:vulnGraph;
- addViewGuide(map,repo?'Repository relationship graph':'Vulnerability knowledge graph',repo?'File nodes connected by observed typed edges such as CALLS_IN, READS, LOADS_CONFIG, ROUTES_TO, and DEPENDS_ON_MANIFEST. Select a node to inspect its exact relationships.':'CWE weaknesses connected to parent CWEs, OWASP API Security risks, and CAPEC attack patterns through official G_V catalog relationships.');
- if(!data||!data.nodes.length){map.append(node('p','No file connections are available for '+displayService(activeService)+'. Choose another application area.','empty'));return}
- const width=Math.max(640,map.clientWidth),height=Math.max(820,map.clientHeight),top=window.innerWidth<=600?580:320,bottom=110;
- const nodes=data.nodes.map(d=>({...d,catalogId:d.label,role:repo?(grouped.has(d.id)?'finding':'file'):d.role,label:repo?d.id.split('/').pop():d.label}));
- const byId=new Map(nodes.map(d=>[d.id,d])),edges=data.edges;
- layout(nodes,edges,width,height,top,bottom);
- const root=svg('svg',{id:'graph-view',width,height,viewBox:'0 0 '+width+' '+height,role:'img','aria-label':repo?'Typed repository relationships for '+displayService(activeService):'CWE, CAPEC, and OWASP vulnerability knowledge graph'});
+ if(repo)addViewGuide('Code map','How the files in this area connect. Select a file to see its links and any issues found in it.','Repository graph');
+ else addViewGuide('Attack paths','How the weaknesses in this scan relate to broader weaknesses, OWASP API Security risks and known attack patterns. These links come from public catalogs. They do not show that an attack works on this app.','Vulnerability knowledge graph');
+ if(typeof repoGraph==='undefined'||typeof vulnGraph==='undefined'){map.append(node('p','The graph data is missing. Issues and the review queue still work.','empty'));status.textContent='Graph data is missing';return}
+ const data=repo?Object.hasOwn(repoGraph,activeService)&&repoGraph[activeService]:vulnGraph;
+ if(!data||!data.nodes.length){map.append(node('p','No file connections are available for '+displayService(activeService)+'. Choose another application area.','empty'));status.textContent='No connections to show';return}
+ const names=data.nodes.map(d=>fileName(d.id)),shared=new Set(names.filter((name,i)=>names.indexOf(name)!==i));
+ const nodes=data.nodes.map(d=>({...d,catalogId:d.label,role:repo?(grouped.has(d.id)?'finding':'file'):d.role,label:repo?(shared.has(fileName(d.id))?d.id.split('/').slice(-2).join('/'):fileName(d.id)):d.label}));
+ const byId=new Map(nodes.map(d=>[d.id,d])),edges=data.edges.filter(e=>byId.has(e.source)&&byId.has(e.target)),colors=repo?REPO_COLORS:VULN_COLORS,key=node('div','','key');
+ (repo?[['finding','File with high-confidence issues'],['file','Connected file']]:Object.entries(VULN_ROLES)).forEach(([role,text])=>{const item=node('span',text),dot=document.createElement('i');dot.style.background=colors[role];item.prepend(dot);key.append(item)});
+ if(repo){
+  [...new Set(edges.map(edge=>edge.type))].sort().forEach(type=>key.append(node('span',relationWords(type),'edge-key '+edgeClass(type))));
+  key.append(node('span',data.nodes.length+' of '+data.total_files+' connected files shown'));
+ }else key.append(node('span',relationWords('CHILD_OF'),'edge-key'),node('span',relationWords('REFERENCES_WEAKNESS'),'edge-key route'),node('span',relationWords('EXPLOITS_WEAKNESS'),'edge-key data'));
+ map.append(key);
+ const width=Math.max(640,map.clientWidth-4),height=Math.max(640,map.clientHeight-key.offsetTop-key.offsetHeight-12+map.offsetTop);
+ // The same graph at the same size always gets the same layout, so searching can reuse it.
+ const cacheKey=[view,repo?activeService:'',width,height].join('|');
+ if(!layouts.has(cacheKey)){layout(nodes,edges,width,height,10,30);layouts.set(cacheKey,nodes.map(({x,y})=>[x,y]))}
+ layouts.get(cacheKey).forEach(([x,y],i)=>{nodes[i].x=x;nodes[i].y=y});
+ const degree=new Map();edges.forEach(e=>[e.source,e.target].forEach(id=>degree.set(id,(degree.get(id)||0)+1)));
+ const root=svg('svg',{id:'graph-view',width,height,viewBox:'0 0 '+width+' '+height,role:'group','aria-label':repo?'File connections in '+displayService(activeService):'CWE, CAPEC, and OWASP vulnerability knowledge graph'});
  const lines=edges.map(e=>{const a=byId.get(e.source),b=byId.get(e.target);
-  const line=svg('line',{x1:a.x,y1:a.y,x2:b.x,y2:b.y,class:edgeClass(e.type)}),title=svg('title');title.textContent=e.source+' —'+e.type+'→ '+e.target;line.append(title);root.append(line);return line});
- const colors=repo?REPO_COLORS:VULN_COLORS;
- let pinnedId=null;
+  const line=svg('line',{x1:a.x,y1:a.y,x2:b.x,y2:b.y,class:edgeClass(e.type)}),title=svg('title');title.textContent=e.source+' '+relationWords(e.type)+' '+e.target;line.append(title);root.append(line);return line});
  const groups=nodes.map(d=>{
-  const degree=edges.filter(e=>e.source===d.id||e.target===d.id).length;
-  const g=svg('g',{tabindex:0,transform:'translate('+d.x+','+d.y+')','aria-label':repo?d.id:(d.catalogId||d.id)+' · '+d.name});
-  const title=svg('title');title.textContent=repo?d.id:(d.catalogId||d.id)+' · '+d.name;g.append(title);
-  g.append(svg('circle',{r:Math.min(15,6+degree*.9),fill:colors[d.role]}));
-  const text=svg('text',{x:0,y:Math.min(15,6+degree*.9)+13,'text-anchor':'middle'});text.textContent=d.label;g.append(text);
+  const name=repo?d.id:(d.catalogId||d.id)+' · '+d.name,radius=Math.min(15,6+(degree.get(d.id)||0)*.9);
+  const g=svg('g',{tabindex:0,role:'button',transform:'translate('+d.x+','+d.y+')','aria-label':name}),title=svg('title'),text=svg('text',{x:0,y:radius+13,'text-anchor':'middle'});
+  g.dataset.item=d.id;title.textContent=name;text.textContent=d.label;g.append(title,svg('circle',{r:radius,fill:colors[d.role]}),text);
   const focus=()=>{const near=new Set([d.id]);edges.forEach(e=>{if(e.source===d.id)near.add(e.target);if(e.target===d.id)near.add(e.source)});
    groups.forEach((other,i)=>other.classList.toggle('dim',!near.has(nodes[i].id)));
    lines.forEach((line,i)=>line.classList.toggle('dim',edges[i].source!==d.id&&edges[i].target!==d.id));showNode(d,edges,byId)};
-  g.addEventListener('pointerenter',()=>{if(!pinnedId)focus()});
-  g.addEventListener('focus',()=>{if(!pinnedId)focus()});
-  g.addEventListener('click',()=>{pinnedId=d.id;groups.forEach(other=>other.classList.remove('pinned'));g.classList.add('pinned');focus()});
-  if(query&&!(d.id+' '+(d.name||'')+' '+d.label).toLowerCase().includes(query))g.classList.add('dim');
+  const pin=()=>{pinned=openItem=d.id;groups.forEach(other=>other.classList.remove('pinned'));g.classList.add('pinned');focus();focusPanel(g);saveAddress()};
+  g.addEventListener('pointerenter',()=>{if(!pinned)focus()});
+  g.addEventListener('focus',()=>{if(!pinned&&!restoringFocus)focus()});
+  g.addEventListener('click',pin);
+  g.addEventListener('keydown',event=>{if(event.key==='Enter'||event.key===' '){event.preventDefault();pin()}});
+  if(query&&!matches(query,d.id,d.name||'',d.label,repo?'':issueName(d)||'')){g.dataset.unmatched='';g.classList.add('dim')}
   root.append(g);return g});
- map.append(root);
- const key=node('div','','key');
- (repo?[['finding','File with security issues'],['file','Connected file']]:Object.entries(VULN_ROLES)).forEach(([role,label])=>{const item=node('span',label),dot=document.createElement('i');dot.style.background=colors[role];item.prepend(dot);key.append(item)});
- if(repo){
-  [...new Set(edges.map(edge=>edge.type))].sort().forEach(type=>key.append(node('span',type+' · '+REPO_RELATION_DESCRIPTIONS[type],'edge-key '+edgeClass(type))));
-  key.append(node('span',data.nodes.length+' of '+data.total_files+' connected files shown'));
- }else{
-  key.append(node('span','CHILD_OF','edge-key'),node('span','REFERENCES_WEAKNESS','edge-key route'),node('span','EXPLOITS_WEAKNESS','edge-key data'));
- }
- map.append(key);
- status.textContent=repo?displayService(activeService)+' · '+data.nodes.length+' files · '+data.edges.length+' typed relationships':nodes.length+' catalog entities · '+edges.length+' official G_V relations';
+ const frame=node('div','','graph-scroll');frame.append(root);map.append(frame);
+ status.textContent=repo?displayService(activeService)+' · '+data.nodes.length+' files · '+edges.length+' links':nodes.length+' catalog entries · '+edges.length+' links';
 }
-document.querySelectorAll('#views button').forEach(button=>button.addEventListener('click',()=>{
- view=button.dataset.view;
- document.querySelectorAll('#views button').forEach(b=>b.setAttribute('aria-pressed',String(b===button)));
- document.querySelector('#asset-search').value='';
- document.querySelector('#asset-search').placeholder=view==='vuln'?'Search issues, OWASP risks, or attacks…':view==='module1'?'Search issues, files, or review results…':'Search files or security issues…';
- drawMap();
-}));
+
+// ---- Controls
+const allButton=action('All areas',()=>{allAreas=true;changeFilter()});
+const serviceButtons=services.map(service=>action(displayService(service),()=>{activeService=service;allAreas=false;changeFilter()}));
+$('#services').append(allButton,...serviceButtons);
+function changeFilter(){search.value='';queuePage=1;drawMap()}
+// Include any other result in the data, so every row can be filtered.
+const resultValues=new Set([...Object.keys(STATUS_LABELS),...run.rows.map(row=>row.verification_status)]);
+const addOptions=(select,options)=>options.forEach(([value,text])=>{const option=node('option',text);option.value=value;select.append(option)});
+addOptions(resultFilter,[['','All results'],...[...resultValues].map(value=>[value,displayStatus(value)])]);
+addOptions(triageFilter,[['','Any triage'],['none','Not triaged'],['any','Triaged'],...Object.entries(ReviewCore.TRIAGE_STATUSES).map(([value,text])=>[value,'You: '+text])]);
+[resultFilter,triageFilter].forEach(select=>select.addEventListener('change',()=>{queuePage=1;drawMap()}));
+search.addEventListener('input',()=>{queuePage=1;drawMap()});
+$$('[data-view]').forEach(button=>button.addEventListener('click',()=>go(addressFor(button.dataset.view,button.dataset.view==='replay'?{step:1}:{}))));
+$('#skip').addEventListener('click',()=>map.focus());
+window.addEventListener('hashchange',showView);
+window.addEventListener('storage',event=>{if(event.key===TRIAGE_KEY)triage=readTriage()||triage});
 function drawMap(){
- const query=document.querySelector('#asset-search').value.trim().toLowerCase();
- const map=document.querySelector('#asset-map');
- map.replaceChildren();closePanel();
- if(view==='module1'){
-  drawModuleTable(map,query);return;
- }
- if(view!=='findings'){
-  serviceButtons.forEach((b,i)=>b.setAttribute('aria-pressed',String(services[i]===activeService)));
-  drawGraph(map,query);return;
- }
- document.querySelector('#services').style.display='';
- addViewGuide(map,'High-confidence security issues','Explore the 24 issues with the strongest supporting evidence. Choose an application area, then select a file to understand the risk and recommended next steps.');
- status.textContent='Select a file to see details';
- serviceButtons.forEach((b,i)=>b.setAttribute('aria-pressed',String(!query&&services[i]===activeService)));
- const paths=[...grouped.keys()].filter(path=>query
-   ?[path,...grouped.get(path).map(f=>f.cwe+' '+f.name)].join(' ').toLowerCase().includes(query)
-   :serviceOf(path)===activeService);
- if(!paths.length){map.append(node('p','No files or security issues match your search.','empty'));document.querySelector('#asset-detail').replaceChildren();return}
- const width=Math.max(380,map.clientWidth),height=Math.max(map.clientHeight-225,Math.ceil(paths.length/2)*67+72),cx=width/2,cy=height/2;
- const network=node('div','','network');
- network.style.width=width+'px';network.style.height=height+'px';
- const canvas=document.createElement('canvas');
- canvas.width=width;canvas.height=height;canvas.setAttribute('aria-hidden','true');network.append(canvas);
- const ctx=canvas.getContext('2d');
- ctx.strokeStyle='#53728e';ctx.lineWidth=1.5;
- const hub=node('div',query?'Search results':displayService(activeService),'hub');
- hub.style.left=cx+'px';hub.style.top=cy+'px';network.append(hub);
- paths.forEach((path,i)=>{
-   const x=i%2?width*.76:width*.24;
-   const y=42+Math.floor(i/2)*(height-84)/Math.max(1,Math.ceil(paths.length/2)-1);
-   ctx.beginPath();ctx.moveTo(cx,cy);ctx.bezierCurveTo((cx+x)/2,cy,(cx+x)/2,y,x,y);ctx.stroke();
-   const button=node('button',path.split('/').pop(),'asset-node');
-   button.dataset.path=path;button.style.left=x+'px';button.style.top=y+'px';
-   const issueCount=grouped.get(path).length;
-   button.append(node('small',issueCount+' high-confidence issue'+(issueCount>1?'s':'')));
-   button.setAttribute('aria-pressed','false');
-   const positionPanel=()=>{
-     panel.style.left=i%2&&window.innerWidth>600?'18px':'auto';
-     panel.style.right=i%2&&window.innerWidth>600?'auto':'';
-     panel.dataset.path=path;
-     selectAsset(path);
-   };
-   const preview=()=>{if(!pinned&&panel.dataset.path!==path)positionPanel()};
-   button.addEventListener('pointerenter',preview);
-   button.addEventListener('focus',preview);
-   button.addEventListener('click',()=>{pinned=path;positionPanel()});
-   network.append(button);
- });
- map.append(network);panel.dataset.path="";
+ closePanel();map.replaceChildren();map.scrollTop=0;
+ const query=search.value.trim().toLowerCase();
+ allButton.setAttribute('aria-pressed',String(!query&&allAreas));
+ serviceButtons.forEach((button,i)=>button.setAttribute('aria-pressed',String(!(query&&view!=='repo')&&!(allAreas&&view==='module1')&&services[i]===activeService)));
+ ({findings:drawIssues,module1:drawQueue,repo:drawGraph,vuln:drawGraph,compare:drawCompare,replay:drawReplay})[view](query);
+ saveAddress();
 }
-document.querySelector('#asset-search').addEventListener('input',drawMap);
-const replay=document.querySelector('#run-replay'), status=document.querySelector('#run-status');
-replay.addEventListener('click',()=>{
- replay.disabled=true;status.textContent='Loading potential issues…';
- window.setTimeout(()=>{status.textContent='Checking supporting evidence…'},500);
- window.setTimeout(()=>{
-   document.querySelector('#asset-search').value='';drawMap();
-   status.textContent='Scan replay complete · '+moduleOneRows.length+' potential issues reviewed · '+assetFindings.length+' high-confidence issues';
-   replay.disabled=false;
- },1100);
+// Redraw maps only for a new width, and keep the selected item open and the focus where it was. The
+// other views reflow by themselves.
+let drawnWidth=window.innerWidth;
+window.addEventListener('resize',()=>{
+ if(window.innerWidth===drawnWidth)return;
+ drawnWidth=window.innerWidth;
+ if(!['findings','repo','vuln'].includes(view))return;
+ const mapItem=id=>$$('[data-item]').find(item=>item.dataset.item===id);
+ const selected=pinned,wasClosed=panel.hidden,inPanel=panel.contains(document.activeElement);
+ const control=document.activeElement,focusedId=control.closest('[data-item]')?.dataset.item;
+ drawMap();
+ const target=selected&&mapItem(selected);
+ if(target)target.dispatchEvent(new MouseEvent('click'));
+ if(inPanel)return;
+ const returnTo=focusedId?mapItem(focusedId):control;
+ if(returnTo&&returnTo.isConnected){restoringFocus=wasClosed;returnTo.focus({preventScroll:true});restoringFocus=false}
 });
-window.addEventListener('resize',drawMap);
-// index.html#module1, #repo, or #vuln opens directly on that saved scan view.
-if(['module1','repo','vuln'].includes(location.hash.slice(1))){
- view=location.hash.slice(1);
- document.querySelectorAll('#views button').forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.view===view)));
- if(view==='vuln')document.querySelector('#asset-search').placeholder='Search issues, OWASP risks, or attacks…';
- if(view==='module1')document.querySelector('#asset-search').placeholder='Search issues, files, or review results…';
-}
-drawMap();
+$('#count-high').textContent=highRows.length;
+$('#count-potential').textContent=run.rows.length;
+$('#count-files').textContent=recorded(scan.repository_assets??null);
+$('#scan-source').textContent='Saved scan: '+(scan.source_artifact||'unknown')+' · code '+String(scan.commit_sha||'unknown').slice(0,7);
+showView();
 </script>
 </html>

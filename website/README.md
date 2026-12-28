@@ -1,38 +1,90 @@
-# Sentinel hackathon demo
+# Sentinel review page
 
-The interface is Amitr24's original HackPrinceton website from commit `d16ac1d`. Its layout,
-visual language, finding map, detail drawer, replay interaction, and ChatOverflow flow remain the
-baseline. SENTINEL adds only the Module I table and the two requested graph views.
+This page shows the saved results of a finished security scan, so a person can decide what is real.
+The scan was of [OWASP crAPI](https://github.com/OWASP/crAPI), an app built with known weaknesses for
+training. The page only reads saved files. It cannot run a scan, contact a target, or change code.
 
-Open `index.html` in a browser with `assets-data.js`, `module1-data.js`, and `graphs-data.js` beside
-it, or serve this directory with `python -m http.server 8080`.
+## Open it
 
-The displayed data is generated from `artifacts/crapi-full-v7.json`: 58 Module I potential
-candidates, 58 Module II dispositions, and exactly 24 `strongly_supported` high-evidence findings.
-No inconclusive result is relabeled as supported. Run demo scan replays this saved result; it does
-not invoke a live model or scan. ChatOverflow creates a defensive lesson draft for manual sharing.
+You need a browser and nothing else. Open `website/index.html`, or serve the folder from the
+repository root and open <http://127.0.0.1:8080>:
 
-Regenerate the finding and Module I datasets with:
+```powershell
+python -m http.server 8080 --bind 127.0.0.1 --directory website
+```
+
+If something looks wrong:
+
+- **"Scan data could not be loaded"**: the page cannot see its data files. Keep every file in
+  `website` together. Some editors preview one file on its own; use the command above instead.
+- **"Address already in use"**: change `8080` to another number, such as `8090`, in both places.
+- **`python` is not found**: open `website/index.html` directly.
+
+## A five-minute tour
+
+1. **Replay scan results** shows what the scan did in four steps, using its saved totals. Each step
+   has its own address, and nothing moves until you press a button.
+2. **Review queue** lists all 58 potential issues, most urgent first. Select one to see why it was
+   flagged, what is still uncertain, what to do next, and which scan and code version it came from.
+3. Under **Your triage**, set a status, add a note, and record the code lines you checked.
+4. **Export JSON** or **Export Markdown** saves every issue with your notes.
+5. **Compare runs** shows what differs between this scan and another. To try it, choose the JSON file
+   you just exported: all 58 issues should have the same result.
+
+**Issues** groups the 24 high-confidence issues by file. **Code map** shows how files connect.
+**Attack paths** shows how public catalogs relate these weaknesses; it does not show that an attack
+works on this app.
+
+## What the results mean
+
+| Result | Meaning |
+|---|---|
+| High confidence | The source code shows every code-level condition. Not confirmed in a running app. |
+| Needs more evidence | At least one condition could not be verified. A lead, not a finding. |
+| Awaiting review | The detailed review did not finish, so there is no result. |
+| Ruled out | The review found code that prevents the issue. |
+
+- **Evidence:** this saved scan has the number of code references for each issue, not their lines. Data
+  built with the current script from a scan that recorded them also lists the exact lines.
+- **Your triage** is your own note. It never changes a result or approves a fix. It is kept in this
+  browser, for this scan only, so export it before you clear browser data. To get notes back, choose
+  the export in **Compare runs** and select **Restore**.
+- **Comparing:** issue IDs differ between scans, so issues are matched by file and weakness. An issue
+  missing from one scan is not proof that it was fixed.
+- **Damaged or partial data** is described in a box above the results and included in exports.
+
+Everything works from the keyboard: Tab to move, Enter or Space to select, Escape to close the details
+and return to where you were. The address keeps your view, filters, and open issue, so reload, Back,
+and copied links return to the same place. Only the GitHub, catalog, and ChatOverflow links need a
+network connection.
+
+## Data files
+
+`assets-data.js` and `module1-data.js` come from one scan file. The page's text and design started as
+the HackPrinceton demo in commit `d16ac1d`.
 
 ```powershell
 python scripts/build_website_data.py artifacts/crapi-full-v7.json
+python scripts/build_website_graphs.py artifacts/crapi-full-v7.json
 ```
 
-## Graph views
+The scan file is not in the repository. The first script refuses a scan that is damaged or contradicts
+itself, and then leaves the existing files alone. By default it also expects exactly 24 high-confidence
+issues; for another scan, pass its own count with `--expected-high-evidence`. To compare scans, use
+`--assets` and `--module-one` to write the second one to a different folder.
 
-The additive views are available beside Findings and can be opened directly with
-`index.html#module1`, `index.html#repo`, and `index.html#vuln`:
+`graphs-data.js` holds a sample of the file graph for each application area, and the part of the
+packaged vulnerability graph around the weaknesses shown in **Issues**.
 
-- **Module I table**: every potential candidate from the same saved run, with its investigation
-  priority, evidence counts, and unmodified Module II disposition. The 24 high-evidence rows are
-  explicitly distinguished from inconclusive, refuted, and not-analyzed rows.
+## Checks
 
-- **Repo graph**: a sample of the repository file graph per service (imports and URL routing
-  between files), taken from a saved scan. Files with candidates are highlighted.
-- **Vulnerability graph**: a subset of the packaged vulnerability knowledge graph around the CWEs
-  shown in Findings: their parent weaknesses, the OWASP API Security Top 10 risks that reference
-  them, and up to two CAPEC attack patterns each. Relations are the catalogs' own.
+These need Node 22 or newer and an installed Chrome or Edge. They use made-up data with no real code.
 
-Graph data lives in `graphs-data.js`, generated by
-`python scripts/build_website_graphs.py artifacts/crapi-full-v7.json`. The generator reads the
-high-evidence CWE set from `assets-data.js` and never changes the finding dataset.
+```powershell
+node --test tests/review_ui/core.test.mjs
+node tests/review_ui/check.mjs
+node tests/review_ui/bench.mjs website saved
+```
+
+They cover the review logic, the page in a real browser, and timings, in that order. The logic tests
+also run as part of `pytest` when Node is installed.
