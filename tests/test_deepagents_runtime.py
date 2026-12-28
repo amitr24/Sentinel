@@ -312,6 +312,7 @@ def test_security_review_is_canonicalized_and_provenance_is_observed(sample_grap
         assumptions=(),
         analyst_summary="test",
         specialist_reviews=("code-analysis", "evidence-review"),
+        independent_verdict="supported",
     )
     canonical = DeepAgentsRuntime._canonicalize_security_review(
         proposal, toolbox, candidate, executed
@@ -320,11 +321,17 @@ def test_security_review_is_canonicalized_and_provenance_is_observed(sample_grap
     assert canonical.primary_asset_id == candidate.asset_id
     assert canonical.supporting_evidence_refs == candidate.observed_evidence_refs[:1]
     assert canonical.related_nodes[0].path == candidate.node
-    # The supervisor claimed an evidence review whose delegation failed, so the positive
-    # verdict must not pass validation on the strength of that claim.
+    # The supervisor claimed an evidence review whose delegation failed. Neither that claim nor a
+    # model-supplied agreement survives, so the positive verdict must not pass validation.
     assert canonical.specialist_reviews == ("code-analysis",)
+    assert canonical.independent_verdict is None
+    toolbox = EvidenceToolbox(sample_graph, mint_span_evidence=True)
+    toolbox.read_source_span(candidate.node, 1, 3)
+    canonical = canonical.model_copy(
+        update={"supporting_evidence_refs": tuple(toolbox.span_evidence)}
+    )
     with pytest.raises(InvalidAgentProposal, match="independent evidence review"):
-        validate_security_review(canonical, candidate, sample_graph)
+        validate_security_review(canonical, candidate, sample_graph, toolbox.span_evidence)
 
 
 def test_module_one_contract_flags_verdict_wording_and_unrelated_assets(sample_graph):

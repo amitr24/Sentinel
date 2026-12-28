@@ -1,12 +1,26 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Iterable
+import math
+from collections import Counter
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
+from itertools import combinations
 from pathlib import Path
+from typing import Any
 
 from sentinel.contracts import DetectedVulnerabilityRow, VerificationStatus
 from sentinel.knowledge_graph import KnowledgeGraphIndex
+
+# Strongest first. Used to pick one verdict when several issues match the same thing.
+STATUS_ORDER = (
+    VerificationStatus.CONFIRMED,
+    VerificationStatus.STRONGLY_SUPPORTED,
+    VerificationStatus.INCONCLUSIVE,
+    VerificationStatus.REFUTED,
+    VerificationStatus.NOT_ANALYZED,
+)
+POSITIVE = frozenset(STATUS_ORDER[:2])
 
 
 @dataclass(frozen=True)
@@ -35,10 +49,13 @@ def score_findings(
 ) -> Scorecard:
     # detected_vulnerability is "<entity_id>: <name>"; entity IDs may themselves contain ":"
     # (ATLAS:AML.T0051, OWASP-API:API1:2023), so split on the ": " separator.
-    predictions = {
-        (row.node, row.detected_vulnerability.split(": ", 1)[0]): row.verification_status
-        for row in findings
-    }
+    predictions: dict[tuple[str, str], VerificationStatus] = {}
+    for row in findings:
+        key = (row.node, row.detected_vulnerability.split(": ", 1)[0])
+        # Several candidates can share a file and weakness; the strongest verdict counts, so the
+        # score does not depend on their order.
+        known = predictions.get(key, row.verification_status)
+        predictions[key] = min(known, row.verification_status, key=STATUS_ORDER.index)
     tp = fp = fn = tn = abstain = 0
     positive = {VerificationStatus.CONFIRMED, VerificationStatus.STRONGLY_SUPPORTED}
     for item in truth:
@@ -138,3 +155,169 @@ def score_challenge_coverage(
             covered[challenge.challenge_id] = matches
     missed = tuple(item.challenge_id for item in truth if item.challenge_id not in covered)
     return ChallengeCoverage(covered, missed, len(covered) / len(truth) if truth else 0.0)
+
+
+@dataclass(frozen=True)
+class ReviewedIssue:
+    path: str
+    weakness_id: str
+    priority: float
+    status: VerificationStatus
+    # A person's triage from the review page: True looks valid, False false alarm.
+    looks_valid: bool | None = None
+
+
+@dataclass(frozen=True)
+class KnownProblem:
+    """A documented vulnerability: the files it lives in and the weakness IDs that describe it."""
+
+    problem_id: str
+    title: str
+    files: frozenset[str]
+    weakness_ids: frozenset[str]
+
+    def matches(self, issue: ReviewedIssue) -> bool:
+        return issue.path in self.files and issue.weakness_id in self.weakness_ids
+
+
+def load_known_problems(path: Path) -> tuple[KnownProblem, ...]:
+    return tuple(
+        KnownProblem(item["id"], item["title"], frozenset(item["files"]), frozenset(item["cwes"]))
+        for item in json.loads(path.read_text(encoding="utf-8"))
+    )
+
+
+def load_reviewed_issues(path: Path) -> tuple[ReviewedIssue, ...]:
+    """Read a scan bundle, or a JSON export from the review page (which adds human triage)."""
+    data = json.loads(path.read_text(encoding="utf-8"))
+    if isinstance(data, dict) and str(data.get("format", "")).startswith("sentinel-review"):
+        labels = {"looks_valid": True, "false_alarm": False}
+        issues = [
+            ReviewedIssue(
+                item["path"],
+                item["cwe"],
+                float(item["priority"]),
+                VerificationStatus(item["verification_status"]),
+                labels.get(str((item.get("triage") or {}).get("status"))),
+            )
+            for item in data["issues"]
+        ]
+    elif isinstance(data, dict) and "candidates" in data:
+        statuses = {
+            item["candidate_id"]: item["verification_status"] for item in data.get("findings", ())
+        }
+        issues = [
+            ReviewedIssue(
+                item["node"].replace("\\", "/"),
+                item["vulnerability_id"],
+                float(item["investigation_priority"]),
+                VerificationStatus(statuses.get(item["candidate_id"], "not_analyzed")),
+            )
+            for item in data["candidates"]
+        ]
+    else:
+        raise ValueError(f"{path} is neither a scan bundle nor a review page export")
+    return tuple(sorted(issues, key=lambda item: (-item.priority, item.path, item.weakness_id)))
+
+
+def proportion(successes: int, total: int) -> dict[str, Any]:
+    """A share with its 95% Wilson interval, which stays honest for small counts."""
+    if not total:
+        return {"count": 0, "of": 0, "rate": None, "low": None, "high": None}
+    z = 1.959964
+    rate = successes / total
+    scale = 1 + z * z / total
+    middle = (rate + z * z / (2 * total)) / scale
+    margin = z * math.sqrt(rate * (1 - rate) / total + z * z / (4 * total * total)) / scale
+    return {
+        "count": successes,
+        "of": total,
+        "rate": round(rate, 4),
+        "low": round(max(0.0, middle - margin), 4),
+        "high": round(min(1.0, middle + margin), 4),
+    }
+
+
+def ranking_quality(issues: Iterable[ReviewedIssue]) -> float | None:
+    """Chance that a supported issue is ranked above another reviewed one (0.5 is a coin toss)."""
+    reviewed = [item for item in issues if item.status is not VerificationStatus.NOT_ANALYZED]
+    good = [item.priority for item in reviewed if item.status in POSITIVE]
+    rest = [item.priority for item in reviewed if item.status not in POSITIVE]
+    if not good or not rest:
+        return None
+    wins = sum((a > b) + 0.5 * (a == b) for a in good for b in rest)
+    return round(wins / (len(good) * len(rest)), 4)
+
+
+def evaluate_run(
+    issues: Sequence[ReviewedIssue],
+    problems: Sequence[KnownProblem] = (),
+    *,
+    cutoffs: Sequence[int] = (10, 20, 50),
+) -> dict[str, Any]:
+    """Measure one run. Issues that match no known problem are not counted as wrong: the list of
+    known problems is not complete, so only human triage can show a false alarm."""
+    counts = Counter(item.status.value for item in issues)
+    undecided = counts["inconclusive"] + counts["not_analyzed"]
+    report: dict[str, Any] = {
+        "issues": len(issues),
+        "verdicts": {status.value: counts[status.value] for status in STATUS_ORDER},
+        "undecided": proportion(undecided, len(issues)),
+        "ranking_quality": ranking_quality(issues),
+    }
+    if problems:
+        outcomes = []
+        for problem in problems:
+            matched = [item.status for item in issues if problem.matches(item)]
+            best = min(matched, key=STATUS_ORDER.index).value if matched else "not_listed"
+            outcomes.append({"id": problem.problem_id, "title": problem.title, "outcome": best})
+        listed = sum(item["outcome"] != "not_listed" for item in outcomes)
+        supported = sum(item["outcome"] in POSITIVE for item in outcomes)
+        report["known_problems"] = {
+            "listed": proportion(listed, len(problems)),
+            "supported": proportion(supported, len(problems)),
+            "listed_in_top": {
+                str(cutoff): sum(
+                    any(problem.matches(item) for item in issues[:cutoff]) for problem in problems
+                )
+                for cutoff in cutoffs
+            },
+            "outcomes": outcomes,
+        }
+    labeled = [item for item in issues if item.looks_valid is not None]
+    if labeled:
+        positive = [item for item in labeled if item.status in POSITIVE]
+        refuted = [item for item in labeled if item.status is VerificationStatus.REFUTED]
+        report["human_triage"] = {
+            "labeled": len(labeled),
+            "supported_and_valid": proportion(
+                sum(bool(item.looks_valid) for item in positive), len(positive)
+            ),
+            "ruled_out_but_valid": proportion(
+                sum(bool(item.looks_valid) for item in refuted), len(refuted)
+            ),
+        }
+    return report
+
+
+def compare_stability(runs: Sequence[Sequence[ReviewedIssue]]) -> dict[str, Any]:
+    """How far repeated scans of the same code agree, averaged over every pair of runs."""
+    verdicts = []
+    for run in runs:
+        best: dict[tuple[str, str], VerificationStatus] = {}
+        for item in run:
+            key = (item.path, item.weakness_id)
+            best[key] = min(best.get(key, item.status), item.status, key=STATUS_ORDER.index)
+        verdicts.append(best)
+    overlap, agreement = [], []
+    for left, right in combinations(verdicts, 2):
+        shared = left.keys() & right.keys()
+        if union := left.keys() | right.keys():
+            overlap.append(len(shared) / len(union))
+        if shared:
+            agreement.append(sum(left[key] == right[key] for key in shared) / len(shared))
+    return {
+        "runs": len(runs),
+        "same_issues": round(sum(overlap) / len(overlap), 4) if overlap else None,
+        "same_verdict": round(sum(agreement) / len(agreement), 4) if agreement else None,
+    }

@@ -11,6 +11,12 @@ from dotenv import load_dotenv
 
 from sentinel.agents.runtime import DeepAgentsRuntime
 from sentinel.config import get_settings
+from sentinel.evaluation import (
+    compare_stability,
+    evaluate_run,
+    load_known_problems,
+    load_reviewed_issues,
+)
 from sentinel.pipeline import SentinelPipeline
 from sentinel.profiles import PROFILES, get_profile
 
@@ -57,10 +63,29 @@ def _parser() -> argparse.ArgumentParser:
     )
     scan.add_argument("--provider-timeout", type=float, help="Model request timeout in seconds")
     scan.add_argument("--output", type=Path)
+    evaluate = sub.add_parser("evaluate", help="Measure saved scans; runs no scan and no model")
+    evaluate.add_argument(
+        "runs", nargs="+", type=Path, help="Scan bundles, or JSON exports from the review page"
+    )
+    evaluate.add_argument(
+        "--truth",
+        type=Path,
+        help="Known problems, such as proposals/crapi-recall/crapi_ground_truth.json",
+    )
+    evaluate.add_argument("--output", type=Path)
     api = sub.add_parser("api", help="Run the FastAPI service")
     api.add_argument("--host", default="127.0.0.1")
     api.add_argument("--port", type=int, default=8000)
     return parser
+
+
+def _write_json(value: Any, output: Path | None) -> None:
+    rendered = json.dumps(value, indent=2, sort_keys=True)
+    if output:
+        output.parent.mkdir(parents=True, exist_ok=True)
+        output.write_text(rendered + "\n", encoding="utf-8")
+    else:
+        print(rendered)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -70,6 +95,19 @@ def main(argv: list[str] | None = None) -> int:
         import uvicorn
 
         uvicorn.run("sentinel.api:app", host=args.host, port=args.port)
+        return 0
+    if args.command == "evaluate":
+        problems = load_known_problems(args.truth) if args.truth else ()
+        runs = [load_reviewed_issues(path) for path in args.runs]
+        report: dict[str, Any] = {
+            "runs": {
+                str(path): evaluate_run(run, problems)
+                for path, run in zip(args.runs, runs, strict=True)
+            }
+        }
+        if len(runs) > 1:
+            report["stability"] = compare_stability(runs)
+        _write_json(report, args.output)
         return 0
     if args.progress:
         logging.basicConfig(level=logging.WARNING, format="%(asctime)s %(levelname)s %(message)s")
@@ -97,12 +135,7 @@ def main(argv: list[str] | None = None) -> int:
         profile=profile,
         progress=(lambda line: print(line, file=sys.stderr, flush=True)) if args.progress else None,
     )
-    rendered = json.dumps(bundle.model_dump(mode="json"), indent=2, sort_keys=True)
-    if args.output:
-        args.output.parent.mkdir(parents=True, exist_ok=True)
-        args.output.write_text(rendered + "\n", encoding="utf-8")
-    else:
-        print(rendered)
+    _write_json(bundle.model_dump(mode="json"), args.output)
     return 0
 
 

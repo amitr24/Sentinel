@@ -37,6 +37,8 @@ class ScanProfile:
     review_concurrency: int = 1
     # Characters of tool output one Module II/III agent may accumulate (about 4 per token).
     review_context_chars: int = 200_000
+    # Extra Module II rounds for an inconclusive review that names repository source nobody read.
+    review_follow_ups: int = 1
 
     def discovery_identity(self) -> dict[str, object]:
         """Fields that can change graph and Module I outputs."""
@@ -54,6 +56,7 @@ class ScanProfile:
             "supervisor_tool_calls": self.supervisor_tool_calls,
             "subagent_tool_calls": self.subagent_tool_calls,
             "review_context_chars": self.review_context_chars,
+            "review_follow_ups": self.review_follow_ups,
         }
 
 
@@ -67,6 +70,7 @@ PROFILES: dict[ProfileName, ScanProfile] = {
         partitioned=False,
         partition_candidate_cap=100,
         graph_hop_depth=1,
+        review_follow_ups=0,
     ),
     "balanced": ScanProfile(
         name="balanced",

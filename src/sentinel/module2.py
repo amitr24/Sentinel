@@ -7,6 +7,8 @@ from sentinel.agents.runtime import SemanticRuntime
 from sentinel.contracts import (
     DetectedVulnerabilityRow,
     EvidenceRef,
+    IndependentReview,
+    IndependentVerdict,
     PotentialVulnerabilityRow,
     RepositoryAssetGraph,
     SecurityReviewProposal,
@@ -24,6 +26,101 @@ class InvalidAgentProposal(ValueError):
 
 # A positive verdict must point at specific lines, not a whole-file read.
 MAX_CITED_SPAN_LINES = 60
+POSITIVE = frozenset({VerificationStatus.CONFIRMED, VerificationStatus.STRONGLY_SUPPORTED})
+
+
+def _narrow_primary_span(record: EvidenceRef | None, path: str) -> bool:
+    if record is None or record.start_line is None or record.source_path != path:
+        return False
+    return (record.end_line or record.start_line) - record.start_line < MAX_CITED_SPAN_LINES
+
+
+def independent_verdict(
+    review: IndependentReview, candidate: PotentialVulnerabilityRow, read: Mapping[str, EvidenceRef]
+) -> IndependentVerdict:
+    """What the reviewer's own checks establish, which can be weaker than what it claims.
+
+    `read` holds the source spans the reviewer itself opened, so evidence it did not read never
+    counts. Every condition must be shown to support a finding; one shown control refutes it.
+    """
+
+    def cites(refs: tuple[str, ...]) -> bool:
+        return any(ref in read for ref in refs)
+
+    checks = review.conditions
+    if review.verdict == "refuted":
+        refuted = any(
+            item.result == "contradicted" and cites(item.evidence_refs) for item in checks
+        )
+        return "refuted" if refuted else "not_shown"
+    if (
+        review.verdict == "supported"
+        and checks
+        and all(item.result == "shown" and cites(item.evidence_refs) for item in checks)
+        and any(
+            _narrow_primary_span(read.get(ref), candidate.node)
+            for item in checks
+            for ref in item.evidence_refs
+        )
+    ):
+        return "supported"
+    return "not_shown"
+
+
+def reconcile_reviews(
+    proposal: SecurityReviewProposal,
+    review: IndependentReview,
+    candidate: PotentialVulnerabilityRow,
+    read: Mapping[str, EvidenceRef],
+) -> SecurityReviewProposal:
+    """Keep a decided verdict only when both reviews agree; a disagreement is an abstention.
+
+    The reviews never discuss it: a debate tends to erase the disagreement worth recording.
+    """
+    verdict = independent_verdict(review, candidate, read)
+    shown, contradicted = (
+        tuple(
+            ref
+            for item in review.conditions
+            if item.result == result
+            for ref in item.evidence_refs
+            if ref in read
+        )
+        for result in ("shown", "contradicted")
+    )
+    wanted = {
+        **dict.fromkeys(POSITIVE, "supported"),
+        VerificationStatus.REFUTED: "refuted",
+    }.get(proposal.status)
+    update: dict[str, object] = {
+        "independent_verdict": verdict,
+        "specialist_reviews": tuple(
+            dict.fromkeys((*proposal.specialist_reviews, "evidence-review"))
+        ),
+        "supporting_evidence_refs": tuple(
+            dict.fromkeys((*proposal.supporting_evidence_refs, *shown))
+        ),
+        "contradictory_evidence_refs": tuple(
+            dict.fromkeys((*proposal.contradictory_evidence_refs, *contradicted))
+        ),
+    }
+    if wanted is not None and verdict != wanted:
+        open_conditions = "; ".join(
+            item.condition for item in review.conditions if item.result != "shown"
+        )
+        update |= {
+            "status": VerificationStatus.INCONCLUSIVE,
+            "assumptions": (
+                *proposal.assumptions,
+                f"review_disagreement: first review {proposal.status.value}, independent review "
+                f"{verdict}" + (f" ({open_conditions})" if open_conditions else ""),
+            ),
+            "analyst_summary": (
+                f"The two reviews disagree, so this is inconclusive. Independent review: "
+                f"{review.summary} First review: {proposal.analyst_summary}"
+            ),
+        }
+    return proposal.model_copy(update=update)
 
 
 def validate_security_review(
@@ -31,8 +128,13 @@ def validate_security_review(
     candidate: PotentialVulnerabilityRow,
     graph: RepositoryAssetGraph,
     extra_evidence: Mapping[str, EvidenceRef] | None = None,
+    *,
+    awaiting_independent_review: bool = False,
 ) -> None:
-    """`extra_evidence` holds hash-verified source spans read during reviews."""
+    """`extra_evidence` holds hash-verified source spans read during reviews.
+
+    `awaiting_independent_review` checks everything else before that review is paid for.
+    """
     if proposal.candidate_id != candidate.candidate_id:
         raise InvalidAgentProposal("candidate binding mismatch")
     if proposal.primary_asset_id != candidate.asset_id:
@@ -48,14 +150,9 @@ def validate_security_review(
         raise InvalidAgentProposal("proposal references unknown evidence")
     if any(item.asset_id not in assets for item in proposal.related_nodes):
         raise InvalidAgentProposal("proposal references unknown asset")
-    if proposal.status in {
-        VerificationStatus.CONFIRMED,
-        VerificationStatus.STRONGLY_SUPPORTED,
-    }:
+    if proposal.status in POSITIVE:
         if not proposal.supporting_evidence_refs:
             raise InvalidAgentProposal("positive verdict requires real evidence")
-        if "evidence-review" not in proposal.specialist_reviews:
-            raise InvalidAgentProposal("positive verdict requires independent evidence review")
         spans = [
             records[item]
             for item in proposal.supporting_evidence_refs
@@ -64,20 +161,27 @@ def validate_security_review(
         if not spans:
             # File inventory records only show that a file exists.
             raise InvalidAgentProposal("positive verdict requires line-level source evidence")
-        if not any(
-            span.source_path == candidate.node
-            and (span.end_line or span.start_line or 0) - (span.start_line or 0)
-            < MAX_CITED_SPAN_LINES
-            for span in spans
-        ):
+        if not any(_narrow_primary_span(span, candidate.node) for span in spans):
             raise InvalidAgentProposal(
                 "positive verdict requires a cited source span of at most "
                 f"{MAX_CITED_SPAN_LINES} lines in the primary file {candidate.node}; whole-file "
                 "reads and spans only in other files do not show the weakness there"
             )
-    if (
-        proposal.status is VerificationStatus.CONFIRMED
-        and len(set(proposal.specialist_reviews)) < 2
+    if not awaiting_independent_review:
+        if proposal.status in POSITIVE and (
+            "evidence-review" not in proposal.specialist_reviews
+            or proposal.independent_verdict != "supported"
+        ):
+            raise InvalidAgentProposal(
+                "positive verdict requires independent evidence review that agrees"
+            )
+        if (
+            proposal.status is VerificationStatus.REFUTED
+            and proposal.independent_verdict != "refuted"
+        ):
+            raise InvalidAgentProposal("refutation requires an independent review that agrees")
+    if proposal.status is VerificationStatus.CONFIRMED and len(set(proposal.specialist_reviews)) < (
+        1 if awaiting_independent_review else 2
     ):
         raise InvalidAgentProposal("confirmed verdict requires specialist and independent review")
     if proposal.status is VerificationStatus.REFUTED and not proposal.contradictory_evidence_refs:
@@ -129,6 +233,7 @@ class ModuleTwo:
                     contradictory_evidence_refs=proposal.contradictory_evidence_refs,
                     assumptions=proposal.assumptions,
                     analyst_summary=proposal.analyst_summary,
+                    independent_verdict=proposal.independent_verdict,
                 )
             except Exception as exc:
                 return DetectedVulnerabilityRow(

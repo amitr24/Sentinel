@@ -27,6 +27,9 @@ from sentinel.partitions import Partition
 from sentinel.profiles import ScanProfile
 from sentinel.telemetry import emit, parallel_map
 
+# One in this many budget places is kept for leads only the rules found.
+LEAD_BUDGET_DIVISOR = 5
+
 
 @dataclass(frozen=True)
 class PredicateResult:
@@ -440,7 +443,33 @@ class AgenticModuleOne:
                 row.vulnerability_id,
             ),
         )
-        return tuple(ordered)[:max_candidates]
+        return self._within_budget(ordered, agent_keys, max_candidates)
+
+    @staticmethod
+    def _within_budget(
+        ordered: list[PotentialVulnerabilityRow],
+        agent_keys: set[tuple[str, str]],
+        max_candidates: int,
+    ) -> tuple[PotentialVulnerabilityRow, ...]:
+        """Apply the candidate budget, keeping up to a fifth of it for rule-only leads.
+
+        Rules and agents miss different things, so agent candidates alone must not use up the
+        whole budget. Whatever is cut is reported: it was not reviewed, and it is not safe."""
+        if len(ordered) <= max_candidates:
+            return tuple(ordered)
+        by_agent = [row for row in ordered if (row.asset_id, row.vulnerability_id) in agent_keys]
+        by_rule = [row for row in ordered if (row.asset_id, row.vulnerability_id) not in agent_keys]
+        reserved = min(len(by_rule), max_candidates // LEAD_BUDGET_DIVISOR)
+        kept_agent = by_agent[: max_candidates - reserved]
+        kept_rule = by_rule[: max_candidates - len(kept_agent)]
+        emit(
+            "leads_dropped",
+            "module1",
+            f"{len(by_agent) - len(kept_agent)} agent candidates and "
+            f"{len(by_rule) - len(kept_rule)} rule-based leads exceeded the "
+            f"{max_candidates}-candidate budget and were not reviewed",
+        )
+        return (*kept_agent, *kept_rule)
 
     def _discover_or_fail_closed(
         self,

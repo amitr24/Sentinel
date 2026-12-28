@@ -1,4 +1,11 @@
-from sentinel.contracts import SecurityReviewProposal, VerificationStatus
+import pytest
+
+from sentinel.contracts import (
+    ConditionCheck,
+    IndependentReview,
+    SecurityReviewProposal,
+    VerificationStatus,
+)
 from sentinel.knowledge import curated_mvp_knowledge
 from sentinel.module1 import ModuleOne
 from sentinel.module2 import ModuleTwo
@@ -35,6 +42,7 @@ class FakeDeepRuntime:
             assumptions=("runtime deployment remains unknown",),
             analyst_summary="Typed test-double review for contract testing.",
             specialist_reviews=("code-analysis", "evidence-review"),
+            independent_verdict="supported",
         )
 
     def synthesize_plan(self, findings, graph, **_):
@@ -160,3 +168,111 @@ def test_positive_verdict_needs_a_narrow_span_in_the_primary_file(sample_graph):
         assert "at most 60 lines" in str(exc)
     else:
         raise AssertionError("a whole-file read must not support a positive verdict")
+
+
+def _reviewed(sample_graph):
+    """A decided first review, and the spans a second reviewer opened: S is narrow, W is not."""
+    from sentinel.agents.runtime import EvidenceToolbox
+
+    candidate = ModuleOne().run(sample_graph, curated_mvp_knowledge())[0]
+    proposal = (
+        FakeDeepRuntime()
+        .review_candidate(candidate, sample_graph)
+        .model_copy(update={"independent_verdict": None, "specialist_reviews": ("code-analysis",)})
+    )
+    toolbox = EvidenceToolbox(sample_graph, mint_span_evidence=True)
+    toolbox.read_source_span(candidate.node, 2, 3)
+    narrow = next(iter(toolbox.span_evidence.values()))
+    read = {
+        "S": narrow.model_copy(update={"evidence_id": "S"}),
+        "W": narrow.model_copy(update={"evidence_id": "W", "start_line": 1, "end_line": 400}),
+        "O": narrow.model_copy(update={"evidence_id": "O", "source_path": "other.py"}),
+    }
+    return candidate, proposal, read
+
+
+def _second(verdict, *checks):
+    return IndependentReview(
+        verdict=verdict,
+        conditions=tuple(
+            ConditionCheck(condition=f"condition {index}", result=result, evidence_refs=refs)
+            for index, (result, refs) in enumerate(checks)
+        ),
+        summary="Second look.",
+    )
+
+
+@pytest.mark.parametrize(
+    ("claimed", "checks", "expected"),
+    [
+        ("supported", [("shown", ("S",)), ("shown", ("O",))], "supported"),
+        # The claim alone never counts: each case below is missing something it needs.
+        ("supported", [], "not_shown"),
+        ("supported", [("shown", ("S",)), ("not_shown", ())], "not_shown"),
+        ("supported", [("shown", ("S",)), ("contradicted", ("S",))], "not_shown"),
+        ("supported", [("shown", ("S",)), ("shown", ("never-opened",))], "not_shown"),
+        ("supported", [("shown", ("W",))], "not_shown"),
+        ("supported", [("shown", ("O",))], "not_shown"),
+        ("refuted", [("shown", ("S",)), ("contradicted", ("S",))], "refuted"),
+        ("refuted", [("contradicted", ())], "not_shown"),
+        ("refuted", [("not_shown", ("S",))], "not_shown"),
+        ("not_shown", [("shown", ("S",))], "not_shown"),
+    ],
+)
+def test_second_verdict_is_recomputed_from_what_the_reviewer_read(
+    sample_graph, claimed, checks, expected
+):
+    from sentinel.module2 import independent_verdict
+
+    candidate, _, read = _reviewed(sample_graph)
+    assert independent_verdict(_second(claimed, *checks), candidate, read) == expected
+
+
+@pytest.mark.parametrize("first", ["confirmed", "strongly_supported", "refuted"])
+def test_a_decided_verdict_survives_only_when_both_reviews_agree(sample_graph, first):
+    from sentinel.module2 import reconcile_reviews
+
+    candidate, proposal, read = _reviewed(sample_graph)
+    proposal = proposal.model_copy(update={"status": VerificationStatus(first)})
+    supported = _second("supported", ("shown", ("S",)))
+    refuted = _second("refuted", ("contradicted", ("S",)))
+    agrees, disagrees = (refuted, supported) if first == "refuted" else (supported, refuted)
+
+    kept = reconcile_reviews(proposal, agrees, candidate, read)
+    assert kept.status.value == first
+    assert "evidence-review" in kept.specialist_reviews
+    assert kept.assumptions == proposal.assumptions
+
+    for other in (disagrees, _second("not_shown", ("not_shown", ()))):
+        undecided = reconcile_reviews(proposal, other, candidate, read)
+        assert undecided.status is VerificationStatus.INCONCLUSIVE
+        assert any(first in item for item in undecided.assumptions if "disagreement" in item)
+        # Neither side's evidence or reasoning is lost.
+        assert set(proposal.supporting_evidence_refs) <= set(undecided.supporting_evidence_refs)
+        assert proposal.analyst_summary in undecided.analyst_summary
+        assert "Second look." in undecided.analyst_summary
+
+
+def test_refutation_without_an_agreeing_second_review_fails_closed(sample_graph):
+    candidate = ModuleOne().run(sample_graph, curated_mvp_knowledge())[0]
+
+    class Refutes(FakeDeepRuntime):
+        verdict = None
+
+        def review_candidate(self, candidate, graph, **_):
+            proposal = super().review_candidate(candidate, graph)
+            return proposal.model_copy(
+                update={
+                    "status": VerificationStatus.REFUTED,
+                    "contradictory_evidence_refs": proposal.supporting_evidence_refs,
+                    "independent_verdict": self.verdict,
+                }
+            )
+
+    runtime = Refutes()
+    finding = ModuleTwo(runtime).run((candidate,), sample_graph)[0]
+    assert finding.verification_status is VerificationStatus.NOT_ANALYZED
+    runtime.verdict = "refuted"
+    finding = ModuleTwo(runtime).run((candidate,), sample_graph)[0]
+    assert finding.verification_status is VerificationStatus.REFUTED
+    assert finding.independent_verdict == "refuted"

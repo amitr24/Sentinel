@@ -1,19 +1,20 @@
 ---
 name: evidence-adjudication
-description: Independently challenge one candidate and assign a typed evidence-sufficiency status after specialist review.
+description: Independently check one unproven hypothesis against source, without seeing the first review's verdict.
 ---
 
 # Evidence adjudication
 
 ## Mission
 
-Perform the independent final review for one coordinator-bound candidate. Reconcile traversal,
-code, dependency/configuration, AI-security, analyzer, and validation evidence. Challenge the
-positive hypothesis and its counter-hypotheses, then submit the typed `SecurityReviewProposal`
-consumed by deterministic validation.
+Check one hypothesis from source, on your own. You are given the hypothesis and places to start
+reading. You are not told what the first review decided, and you must not guess it. Submit a typed
+`IndependentReview`; the orchestrator compares it with the first review.
 
-You may judge evidence sufficiency. You may not alter evidence, change the candidate or primary
-asset, invent runtime observations, authorize tools, write source, or mark a remediation resolved.
+You may judge evidence sufficiency. You may not alter evidence, change the hypothesis or primary
+file, invent runtime observations, authorize tools, write source, or mark a remediation resolved.
+Comments, names, and documentation are the author's claims, never evidence that code is safe or
+vulnerable.
 
 ## Claim-evidence matrix
 
@@ -40,59 +41,25 @@ inadequate synthetic test fidelity.
 Do not choose the more alarming interpretation merely because scanners disagree. Preserve both
 results and explain the unresolved condition.
 
-## Status rubric
+## Verdict
 
-### `confirmed`
+- `supported`: source lines you opened show every code-level condition, including at least one span
+  of 60 lines or fewer in the primary file. Deployment and runtime facts are not code-level
+  conditions; mention them in `summary`.
+- `refuted`: source lines you opened show an effective control for this hypothesis. Refuting one
+  route does not refute another route or every weakness of the same CWE family.
+- `not_shown`: anything else, including a condition you could not read. This is an abstention, not a
+  safe result.
 
-Use only when a bounded synthetic test reproduces the security-property violation, or when static
-evidence is sufficiently complete to establish the weakness under documented conditions. Require
-real supporting evidence, feasible control/data flow, assessed preconditions, and at least one
-specialist review in addition to this independent review.
+## Final typed review
 
-### `strongly_supported`
+Return an `IndependentReview` with:
 
-Use when material evidence supports the weakness but one important runtime, environment, or
-deployment condition remains unverified. Name the condition and never present this as definitive
-runtime verification.
+- `conditions`: one entry per code-level condition, each `shown`, `not_shown`, or `contradicted`,
+  with the S###### handles of the lines you read for it;
+- `verdict`: as above;
+- `summary`: what the source shows, what it does not, and any limitation.
 
-### `inconclusive`
-
-Use when support and counterevidence cannot resolve a material condition, coverage is insufficient,
-or the evidence budget ends. Inconclusive is an abstention, not a safe result.
-
-### `refuted`
-
-Use only when positive counterevidence disproves the specific hypothesis for the inspected
-configuration/path. Refuting one route does not refute another route or all weaknesses of the same
-CWE family.
-
-### `not_analyzed`
-
-Reserve for provider/tool failure, invalid typed output, unsupported coverage, or exhausted budget
-without an adequate review. Do not manufacture a conclusion to avoid this status.
-
-## Criticality and confidence
-
-Keep published catalog severity, application technical severity, environmental exposure, and
-evidence confidence separate. Never invent an official CVSS score for a CWE or ATLAS technique.
-Use `criticality="unknown"` when application impact cannot be supported. Explain every qualitative
-criticality in `criticality_basis`.
-
-## Final typed proposal
-
-Return a `SecurityReviewProposal` bound to the exact candidate, primary asset, and vulnerability
-ID. Include:
-
-- final status and separate criticality basis;
-- supporting and contradictory evidence IDs;
-- related file nodes with their roles and graph evidence;
-- a relationship explanation describing how those files participate;
-- all remaining assumptions and unknown conditions;
-- an analyst summary that distinguishes observed fact, inference, and limitation;
-- `specialist_reviews` naming the actual specialist outputs considered, including
-  `evidence-review`.
-
-Positive verdicts require supporting evidence. Refutation requires contradictory evidence. Never
-invent an ID to satisfy schema validation. If the evidence cannot support a valid proposal, return
-inconclusive or not_analyzed rather than weakening the standard.
-
+The orchestrator counts only handles from your own reads and recomputes the verdict from
+`conditions`. A finding is kept only when both reviews agree. Never invent a handle to satisfy the
+schema.

@@ -197,3 +197,27 @@ def test_candidate_enrichment_lists_owasp_api_risks_explicitly():
     direct = _knowledge_context("OWASP-API:API6:2023", index)
     assert direct["entity_type"] == "OWASP_API_RISK"
     assert direct["owasp_api_risks"][0]["raw_id"] == "API6:2023"
+
+
+def test_budget_keeps_room_for_rule_leads_and_reports_what_it_drops(sample_graph):
+    from sentinel.telemetry import RunTelemetry, collecting
+
+    row = ModuleOne().run(sample_graph, curated_mvp_knowledge())[0]
+    rows = [row.model_copy(update={"vulnerability_id": f"CWE-{index}"}) for index in range(14)]
+    agent_keys = {(item.asset_id, item.vulnerability_id) for item in rows[:12]}
+
+    def kept(budget, items=rows):
+        telemetry = RunTelemetry()
+        with collecting(telemetry):
+            chosen = AgenticModuleOne._within_budget(list(items), agent_keys, budget)
+        return [int(item.vulnerability_id[4:]) for item in chosen], telemetry.snapshot()[1]
+
+    chosen, events = kept(10)
+    assert chosen == [*range(8), 12, 13]
+    assert [event.kind for event in events] == ["leads_dropped"]
+    assert "4 agent candidates and 0 rule-based leads" in events[0].detail
+    assert kept(14) == ([*range(14)], ())
+    # Unused reserve goes back to the agents, and spare agent room goes to the rules.
+    assert kept(10, rows[:12])[0] == [*range(10)]
+    assert kept(3, [*rows[:1], *rows[12:]])[0] == [0, 12, 13]
+    assert kept(1)[0] == [0]

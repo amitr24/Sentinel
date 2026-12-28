@@ -101,6 +101,25 @@ The coordinator validates every candidate, asset, path, finding, and evidence id
 Module II output becomes `not_analyzed`; it never silently falls back to a deterministic
 vulnerability verdict.
 
+## Module II review rounds
+
+1. **Investigate.** A supervisor delegates to specialists and proposes a verdict with cited lines.
+2. **Follow up, at most once.** If the proposal is inconclusive and names repository source that no
+   agent has read (`evidence_gaps`), one more round is asked to read it. The orchestrator checks
+   that the file exists and is unread, so unanswerable questions cost nothing. `fast` skips this.
+3. **Review blind.** A `confirmed`, `strongly_supported`, or `refuted` verdict goes to an independent
+   reviewer. It gets the hypothesis and places to start reading, never the first verdict or its
+   reasoning, and it has its own toolbox.
+4. **Reconcile in code.** The second verdict is recomputed from the reviewer's per-condition results,
+   counting only lines it opened itself. Agreement keeps the verdict. Disagreement makes it
+   `inconclusive`, keeps both sides' evidence and reasoning, and emits `review_disagreement`. The two
+   reviews never discuss it.
+
+`validate_security_review` rejects any decided verdict whose `independent_verdict` does not agree.
+
+Module I keeps up to a fifth of the candidate budget for leads that only the rules found, and emits
+`leads_dropped` with the number of candidates the budget left out.
+
 ## Repair, salvage, and failing closed
 
 Each graph and Module I synthesis is checked against its contract and gets one repair round with

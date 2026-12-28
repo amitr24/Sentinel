@@ -12,7 +12,21 @@ The executable core follows four hard boundaries:
 4. Source changes are disabled by default and require immutable per-proposal approval plus an
    independent path/base-commit authorization check.
 
+## Review the saved scan offline
+
+The review UI is a static page with saved results. It needs no installation, network, or model key:
+
+```powershell
+python -m http.server 8080 --bind 127.0.0.1 --directory website
+```
+
+Then open <http://127.0.0.1:8080>. Opening `website/index.html` directly also works. A short tour,
+the meaning of each result, and help with common problems are in [website/README.md](website/README.md).
+
 ## Local setup
+
+The Python package needs Python 3.12, 3.13, or 3.14. Check with `python --version` first; on Windows,
+`py -3.12 -m venv .venv` selects a specific installed version.
 
 ```powershell
 python -m venv .venv
@@ -92,6 +106,17 @@ python scripts/score_challenge_coverage.py artifacts\scan.json
 Scoring is category-level per service (a candidate or finding in the right service whose ID equals,
 or is `REFERENCES_WEAKNESS`-linked to, an expected OWASP API risk or CWE). It compares runs; it does
 not prove any finding.
+
+`sentinel evaluate` goes further on saved results. It runs no scan and calls no model:
+
+```powershell
+sentinel evaluate artifacts\scan.json --truth proposals\crapi-recall\crapi_ground_truth.json
+```
+
+It reports how each known problem ended (supported, inconclusive, ruled out, or never listed), the
+share of undecided issues, and how well priority predicts the verdict, with 95% intervals. Give it
+several scans of the same code to see how far they agree. Give it a JSON export from the review page
+to score verdicts against a person's triage.
 
 See [architecture](docs/architecture/overview.md), the
 [vulnerability graph contract](docs/architecture/vulnerability-graph.md), and the

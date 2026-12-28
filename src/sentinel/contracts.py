@@ -398,6 +398,32 @@ class SpecialistReview(FrozenModel):
     requested_followup: tuple[str, ...] = ()
 
 
+class EvidenceGap(FrozenModel):
+    """Source a review still needs to read before it can decide."""
+
+    path: str
+    question: str
+    start_line: int | None = Field(default=None, ge=1)
+    end_line: int | None = Field(default=None, ge=1)
+
+
+IndependentVerdict = Literal["supported", "not_shown", "refuted"]
+
+
+class ConditionCheck(FrozenModel):
+    condition: str
+    result: Literal["shown", "not_shown", "contradicted"]
+    evidence_refs: tuple[str, ...]
+
+
+class IndependentReview(FrozenModel):
+    """A second opinion formed without seeing the first verdict."""
+
+    verdict: IndependentVerdict
+    conditions: tuple[ConditionCheck, ...]
+    summary: str
+
+
 class SecurityReviewProposal(FrozenModel):
     candidate_id: str
     primary_asset_id: str
@@ -412,6 +438,9 @@ class SecurityReviewProposal(FrozenModel):
     assumptions: tuple[str, ...]
     analyst_summary: str
     specialist_reviews: tuple[str, ...]
+    evidence_gaps: tuple[EvidenceGap, ...] = ()
+    # Set by the orchestrator from the independent review; a model-supplied value is discarded.
+    independent_verdict: IndependentVerdict | None = None
 
 
 class DetectedVulnerabilityRow(FrozenModel):
@@ -430,6 +459,7 @@ class DetectedVulnerabilityRow(FrozenModel):
     contradictory_evidence_refs: tuple[str, ...]
     assumptions: tuple[str, ...]
     analyst_summary: str
+    independent_verdict: IndependentVerdict | None = None
 
 
 class AttackPath(FrozenModel):
@@ -580,6 +610,9 @@ RunEventKind = Literal[
     "validated",
     "partition_failed_closed",
     "budget_exhausted",
+    "review_follow_up",
+    "review_disagreement",
+    "leads_dropped",
 ]
 
 
