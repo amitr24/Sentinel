@@ -200,6 +200,12 @@ def _module_one_rows(bundle: dict[str, Any], warnings: dict[str, int]) -> list[d
                     for item in candidate["coverage_warnings"]
                 ],
                 "summary": finding["analyst_summary"] if finding else "Not reviewed by Module II.",
+                # Scans from before the second review have no answer to show.
+                **(
+                    {"independent_verdict": finding["independent_verdict"]}
+                    if finding and finding.get("independent_verdict")
+                    else {}
+                ),
                 **(located if has_evidence else {}),
             }
         )

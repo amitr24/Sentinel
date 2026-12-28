@@ -97,8 +97,15 @@ def main(argv: list[str] | None = None) -> int:
         uvicorn.run("sentinel.api:app", host=args.host, port=args.port)
         return 0
     if args.command == "evaluate":
-        problems = load_known_problems(args.truth) if args.truth else ()
-        runs = [load_reviewed_issues(path) for path in args.runs]
+        path = args.truth
+        try:
+            problems = load_known_problems(path) if path else ()
+            runs = []
+            for path in args.runs:
+                runs.append(load_reviewed_issues(path))
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            print(f"cannot read {path}: {type(exc).__name__}: {exc}", file=sys.stderr)
+            return 2
         report: dict[str, Any] = {
             "runs": {
                 str(path): evaluate_run(run, problems)

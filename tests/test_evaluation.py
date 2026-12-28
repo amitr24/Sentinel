@@ -190,3 +190,13 @@ def test_evaluate_command_reads_saved_runs_and_writes_a_report(tmp_path):
     saved = json.loads(report.read_text(encoding="utf-8"))
     assert saved["stability"]["same_verdict"] == 1.0
     assert saved["runs"][str(run)]["known_problems"]["outcomes"][0]["outcome"] == "refuted"
+
+
+def test_evaluate_command_explains_an_unreadable_file(tmp_path, capsys):
+    from sentinel.cli import main
+
+    broken = tmp_path / "broken.json"
+    broken.write_text("{}", encoding="utf-8")
+    for path in (broken, tmp_path / "missing.json"):
+        assert main(["evaluate", str(path)]) == 2
+        assert path.name in capsys.readouterr().err

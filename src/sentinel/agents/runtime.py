@@ -2476,7 +2476,11 @@ class DeepAgentsRuntime:
                 f"{REVIEW_HANDLE_RULE}"
             ),
         }
-        from sentinel.module2 import InvalidAgentProposal, validate_security_review
+        from sentinel.module2 import (
+            InvalidAgentProposal,
+            unconfirmed,
+            validate_security_review,
+        )
 
         payload = packet
         stage = "module2-candidate-review"
@@ -2485,26 +2489,39 @@ class DeepAgentsRuntime:
         accepted: SecurityReviewProposal | None = None
         repairs = 1
         follow_ups = profile.review_follow_ups
+        # A round that crashes after a valid review does not cost that review. The result is not
+        # cached, so the next scan tries again.
+        complete = True
+        where = f"{candidate.vulnerability_id}:{candidate.node}"
         while True:
-            result = self._invoke_stage(
-                self._agent(
-                    toolbox=toolbox,
-                    response_format=SecurityReviewProposal,
-                    planning=False,
-                    profile=profile,
-                ),
-                {
-                    "messages": [{"role": "user", "content": json.dumps(payload)}],
-                    "files": self._skill_files(),
-                },
-                stage,
-            )
-            structured = result.get("structured_response")
-            proposal = (
-                structured
-                if isinstance(structured, SecurityReviewProposal)
-                else SecurityReviewProposal.model_validate(structured)
-            )
+            try:
+                result = self._invoke_stage(
+                    self._agent(
+                        toolbox=toolbox,
+                        response_format=SecurityReviewProposal,
+                        planning=False,
+                        profile=profile,
+                    ),
+                    {
+                        "messages": [{"role": "user", "content": json.dumps(payload)}],
+                        "files": self._skill_files(),
+                    },
+                    stage,
+                )
+                structured = result.get("structured_response")
+                proposal = (
+                    structured
+                    if isinstance(structured, SecurityReviewProposal)
+                    else SecurityReviewProposal.model_validate(structured)
+                )
+            except Exception as exc:
+                if accepted is None:
+                    raise
+                complete = False
+                emit("review_round_failed", f"{stage}:{where}", redact_secrets(str(exc), limit=300))
+                proposal = accepted
+                cited = self._cited_spans(proposal, toolbox.span_evidence)
+                break
             # Delegations from every round count: later rounds continue the same review.
             executed = tuple(
                 dict.fromkeys(
@@ -2577,13 +2594,26 @@ class DeepAgentsRuntime:
                 ),
             }
         if proposal.status.value in {"confirmed", "strongly_supported", "refuted"}:
-            proposal, second = self._independent_review(proposal, cited, candidate, graph, profile)
-            cited = self._cited_spans(proposal, {**cited, **second})
+            try:
+                proposal, second = self._independent_review(
+                    proposal, cited, candidate, graph, profile
+                )
+                cited = self._cited_spans(proposal, {**cited, **second})
+            except Exception as exc:
+                complete = False
+                emit(
+                    "review_round_failed",
+                    f"module2-independent-review:{where}",
+                    redact_secrets(str(exc), limit=300),
+                )
+                proposal = unconfirmed(proposal)
         self._remember_evidence(cited.values())
         try:
             validate_security_review(proposal, candidate, graph, cited)
         except InvalidAgentProposal:
             return proposal  # not cached; Module II fails it closed
+        if not complete:
+            return proposal
         cache_path.parent.mkdir(parents=True, exist_ok=True)
         temporary = cache_path.with_suffix(".tmp")
         temporary.write_text(

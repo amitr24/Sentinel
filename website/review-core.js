@@ -64,6 +64,8 @@ const ReviewCore = (() => {
         evidence: Array.isArray(row.evidence) ? evidenceList(row.evidence) : undefined,
         contradicting_evidence: Array.isArray(row.contradicting_evidence) ? evidenceList(row.contradicting_evidence) : undefined,
         unmatched_evidence_count: count(row.unmatched_evidence_count) || 0,
+        // Undefined for scans made before the second review existed.
+        independent_verdict: isText(row.independent_verdict) ? row.independent_verdict : undefined,
       });
     });
     const statuses = countBy(kept, (row) => row.verification_status);

@@ -69,12 +69,12 @@ const groups = {
     const rows = syntheticRows(5);
     rows[0].evidence = [{ id: 'e1', path: rows[0].path, start: 4, end: 6, origin: 'observed' }, { id: 'e2', path: 'other.py', start: 9, end: 9, origin: 'agent_inference' }];
     rows[0].contradicting_evidence = [{ id: 'e3', path: 'guard.py', start: 2, end: 2, origin: 'observed' }];
-    rows[0].unmatched_evidence_count = 1; rows[0].assumptions = ['Synthetic assumption.'];
+    rows[0].unmatched_evidence_count = 1; rows[0].assumptions = ['Synthetic assumption.']; rows[0].independent_verdict = 'supported'; rows[1].independent_verdict = 'refuted';
     page.overrides['module1-data.js'] = dataFile(summaryFor(rows), rows);
     await page.goto('#module1'); await page.click(one('.candidate-link'));
     const panel = await t.evaluate(`${one('#asset-detail')}.innerText`);
     for (const expected of ['High confidence', 'not been confirmed in a running app', `${rows[0].path}:4-6 read directly from the code`, 'other.py:9 inferred by the model', 'Code that points the other way', 'guard.py:2',
-      '1 reference could not be matched', 'Synthetic assumption.', 'synthetic condition with underscores', 'obtain maintainer approval before applying the change', 'synthetic.json', '0'.repeat(40), rows[0].id, '<b>inert</b> & "markup"']) assert.ok(panel.includes(expected), expected);
+      '1 reference could not be matched', 'Synthetic assumption.', 'Also found the problem in the code', 'synthetic condition with underscores', 'obtain maintainer approval before applying the change', 'synthetic.json', '0'.repeat(40), rows[0].id, '<b>inert</b> & "markup"']) assert.ok(panel.includes(expected), expected);
     assert.equal(await t.evaluate("document.querySelectorAll('#asset-detail b').length"), 0, 'markup in data stays text');
     assert.match(await t.evaluate("document.querySelector('#asset-detail li a').href"), /\/blob\/0{40}\/services\/area-0\/synthetic_0\.py#L4-L6$/);
     const shown = await t.evaluate("[...document.querySelectorAll('#asset-detail details')].find(d=>d.textContent.startsWith('What the scan')).innerText");
@@ -84,6 +84,7 @@ const groups = {
       await t.evaluate(`${button('Next →')}.click()`); const text = await t.evaluate(`${one('#asset-detail')}.innerText`);
       assert.ok(text.includes(expectations[row.verification_status]), row.verification_status);
       assert.ok(text.includes('not the lines they point to'), 'unrecorded lines are stated');
+      assert.equal(text.includes('Found code that prevents the problem'), row === rows[1]); assert.equal(text.includes('Second reviewer'), row === rows[1], 'older scans say nothing');
       if (row.verification_status === 'not_analyzed') assert.ok(!text.includes('regression test'), 'no fix is suggested before review');
     }
   },

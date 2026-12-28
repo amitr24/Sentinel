@@ -1,4 +1,4 @@
-# Sentinel report, 2026-12-27
+# Sentinel report, 2026-12-28
 
 Two pieces of work are ready for review: changes to the AI review agents (part 1) and the offline review
 page (part 2). No scan ran, no model was called, and the saved data files are unchanged. The
@@ -39,6 +39,14 @@ Measured with the new `sentinel evaluate` on the saved crAPI scan (58 issues, 18
 - **Scoring fix.** `score_findings` gave different answers when two issues shared a file and weakness,
   depending on their order. It now uses the strongest verdict.
 
+**Fixed on 2026-12-28:**
+
+- **Lost reviews.** If the follow-up or the second review crashed, for example on a timeout, the finished
+  first review was thrown away. It is now kept as inconclusive and retried on the next scan.
+- **Second reviewer on the page.** The details panel shows its answer. The saved scan is older than this
+  feature, so nothing appears for it yet.
+- **`sentinel evaluate`** names the file it cannot read instead of printing a Python error.
+
 **Tried and left out:** mixing areas and weakness types in the queue. It put at most one more known
 problem in the top 20, which is too little to justify on one scan.
 
@@ -61,7 +69,9 @@ refused and model keys were removed, so no paid call was possible.
 
 | Check | Result |
 |---|---|
-| Full Python suite, 19 files | 168 passed, none failed or skipped |
+| Full Python suite, 19 files | 173 passed, none failed or skipped |
+| Browser checks of the page | 13 of 13 groups passed |
+| New crash tests on the code before the fix | fail, as they should |
 | `ruff check` and `ruff format --check` | clean, after fixing issues in 5 of the changed files |
 | `mypy` | clean, after fixing one error in `evaluation.py` |
 | Four broken versions of the review code, run with stand-in libraries | all caught |
@@ -76,8 +86,19 @@ Not tested: Python 3.13 and 3.14, and any real model.
 
 ## Next step
 
-Run one real scan of crAPI, then compare it with the saved one using `sentinel evaluate`. This needs
-paid model calls. Saved Module II reviews are not reused, because the review process
+Start with one small real scan to see that the new flow works with a real model:
+
+```powershell
+sentinel scan https://github.com/OWASP/crAPI --through module2 --model openai:gpt-5.6-luna --profile fast --max-candidates 10 --progress --output artifacts\trial.json
+```
+
+- **Cost is unknown.** No earlier scan's cost is recorded here, and Sentinel has no spending limit. Set one
+  in the model provider's account first.
+- `--max-candidates 10` limits only the reviews. The earlier steps still look at the whole repository.
+- It needs `OPENAI_API_KEY` in `.env`. No `.env` file or key variable was found for this project.
+- `fast` skips the follow-up round, so this does not test that part.
+
+To measure quality, run a full `balanced` scan and compare it with the saved one using `sentinel evaluate`. Saved Module II reviews are not reused, because the review process
 changed. One scan each is a weak comparison; three each would show how much results vary by chance.
 
 ## Files

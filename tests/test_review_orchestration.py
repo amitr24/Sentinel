@@ -255,6 +255,46 @@ def test_an_unsupported_claim_is_repaired_before_paying_for_a_second_review(scri
     assert scripted.calls == [FIRST, REPAIR]
 
 
+def test_a_crashed_follow_up_keeps_the_valid_review_and_is_retried(scripted):
+    def crash(_):
+        raise RuntimeError("provider timeout")
+
+    gaps = (EvidenceGap(path="api/routes.py", question="q"),)
+    scripted.script |= {FIRST: scripted.decide("inconclusive", gaps=gaps), FOLLOW_UP: crash}
+    finding = scripted.run()
+    assert finding.verification_status.value == "inconclusive"
+    assert finding.analyst_summary == "FIRST-REVIEW-REASONING"
+    assert "review_round_failed" in scripted.events()
+    scripted.run()
+    assert scripted.calls == [FIRST, FOLLOW_UP] * 2, "a failed round is not cached"
+
+
+@pytest.mark.parametrize("status", ["strongly_supported", "refuted"])
+def test_a_crashed_second_review_leaves_the_verdict_unconfirmed(scripted, status):
+    def crash(_):
+        raise RuntimeError("provider timeout")
+
+    scripted.script |= {FIRST: scripted.decide(status), SECOND: crash}
+    finding = scripted.run()
+    assert finding.verification_status.value == "inconclusive"
+    assert finding.independent_verdict is None
+    assert finding.source_sink_evidence_refs or finding.contradictory_evidence_refs
+    assert "FIRST-REVIEW-REASONING" in finding.analyst_summary
+    assert any(item.startswith("second_review_failed") for item in finding.assumptions)
+    assert "review_round_failed" in scripted.events()
+    scripted.script[SECOND] = scripted.second("supported", "shown")
+    scripted.run()
+    assert scripted.calls == [FIRST, SECOND] * 2, "a failed second review is not cached"
+
+
+def test_a_crashed_first_review_is_not_analyzed(scripted):
+    def crash(_):
+        raise RuntimeError("provider timeout")
+
+    scripted.script |= {FIRST: crash}
+    assert scripted.run().verification_status.value == "not_analyzed"
+
+
 @pytest.mark.parametrize(
     ("model_id", "client_class", "key"),
     [

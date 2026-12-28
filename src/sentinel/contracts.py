@@ -612,6 +612,7 @@ RunEventKind = Literal[
     "budget_exhausted",
     "review_follow_up",
     "review_disagreement",
+    "review_round_failed",
     "leads_dropped",
 ]
 

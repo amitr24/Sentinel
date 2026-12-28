@@ -175,6 +175,8 @@ def test_builder_links_evidence_to_its_lines_and_counts_broken_links(tmp_path, m
     bundle["findings"][0]["source_sink_evidence_refs"] = ["synthetic-evidence", "gone"]
     bundle["findings"][2]["contradictory_evidence_refs"] = ["synthetic-evidence"]
     bundle["findings"][0]["assumptions"] = ["Synthetic assumption."]
+    bundle["findings"][0]["independent_verdict"] = "supported"
+    bundle["findings"][2]["independent_verdict"] = None
     _, rows = _build_bundle(tmp_path, monkeypatch, bundle)
     assert rows[0]["evidence"] == [
         {
@@ -187,6 +189,8 @@ def test_builder_links_evidence_to_its_lines_and_counts_broken_links(tmp_path, m
     ]
     assert rows[0]["unmatched_evidence_count"] == 1
     assert rows[0]["assumptions"] == ["Synthetic assumption."]
+    assert rows[0]["independent_verdict"] == "supported"
+    assert "independent_verdict" not in rows[2]
     assert len(rows[2]["contradicting_evidence"]) == 1
     assert "stays in the bundle" not in json.dumps(rows)
 

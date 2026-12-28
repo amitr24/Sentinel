@@ -123,6 +123,23 @@ def reconcile_reviews(
     return proposal.model_copy(update=update)
 
 
+def unconfirmed(proposal: SecurityReviewProposal) -> SecurityReviewProposal:
+    """A decided verdict whose second review did not finish: kept, but not as a decision."""
+    return proposal.model_copy(
+        update={
+            "status": VerificationStatus.INCONCLUSIVE,
+            "assumptions": (
+                *proposal.assumptions,
+                f"second_review_failed: first review {proposal.status.value}, never checked",
+            ),
+            "analyst_summary": (
+                "The second review did not finish, so this is inconclusive. First review: "
+                f"{proposal.analyst_summary}"
+            ),
+        }
+    )
+
+
 def validate_security_review(
     proposal: SecurityReviewProposal,
     candidate: PotentialVulnerabilityRow,

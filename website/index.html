@@ -373,9 +373,11 @@ function evidenceItems(items){
   line.append(codeLink(item.path,place,item.start,item.end)||node('span',place),node('small',' '+(label(EVIDENCE_ORIGINS,item.origin)||item.origin)));return line});
  if(items.length>30)shown.push('…and '+(items.length-30)+' more');return list(shown);
 }
+// The second reviewer is never told the first result, so its answer is worth showing on its own.
+const SECOND_REVIEW={supported:'Also found the problem in the code',not_shown:'Could not show the problem from the code',refuted:'Found code that prevents the problem'};
 function evidenceBlock(row){
  const block=node('div');
- block.append(facts([['First scan',row.observed_evidence_count===null?'Not recorded':plural(row.observed_evidence_count,'code signal')],['Detailed review',row.source_sink_evidence_count===null?'Not recorded':plural(row.source_sink_evidence_count,'supporting code reference')]]));
+ block.append(facts([['First scan',row.observed_evidence_count===null?'Not recorded':plural(row.observed_evidence_count,'code signal')],['Detailed review',row.source_sink_evidence_count===null?'Not recorded':plural(row.source_sink_evidence_count,'supporting code reference')],...(row.independent_verdict?[['Second reviewer',label(SECOND_REVIEW,row.independent_verdict)||readable(row.independent_verdict)]]:[])]));
  if(row.evidence===undefined)block.append(node('p','This saved file has the number of references, not the lines they point to. Check the file itself before you decide.','note'));
  else{
   if(row.evidence.length)block.append(node('h4','Supporting code'),evidenceItems(row.evidence));

@@ -115,6 +115,9 @@ vulnerability verdict.
    `inconclusive`, keeps both sides' evidence and reasoning, and emits `review_disagreement`. The two
    reviews never discuss it.
 
+If a follow-up or second review crashes, the first review is kept, marked unconfirmed if it had decided,
+and not cached, so the next scan retries it. The run log records `review_round_failed`.
+
 `validate_security_review` rejects any decided verdict whose `independent_verdict` does not agree.
 
 Module I keeps up to a fifth of the candidate budget for leads that only the rules found, and emits
