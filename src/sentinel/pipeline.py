@@ -2,13 +2,14 @@ from __future__ import annotations
 
 import hashlib
 import json
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import asdict
 from pathlib import Path
 from typing import Literal
 
 from sentinel.agentic_graph import AgenticRepositoryGraphBuilder
 from sentinel.agents.runtime import SemanticRuntime
+from sentinel.cache import read_cache, write_cache
 from sentinel.config import get_settings
 from sentinel.contracts import CoverageChecklistItem, RepositoryAssetGraph, ScanBundle
 from sentinel.github import PinnedGitHubArchiveAcquirer
@@ -17,10 +18,12 @@ from sentinel.knowledge_graph import load_predefined_graph
 from sentinel.module1 import AgenticModuleOne, ModuleOne
 from sentinel.module2 import ModuleTwo
 from sentinel.module3 import ModuleThree
-from sentinel.partitions import partition_assets
+from sentinel.partitions import partition_assets, split_if_large, whole_repository
 from sentinel.phase0 import RepositoryExtractor
 from sentinel.profiles import ScanProfile, get_profile
-from sentinel.telemetry import RunTelemetry, collecting
+from sentinel.secrets import redact_secrets
+from sentinel.telemetry import RunTelemetry, TokenLimitReached, collecting, emit
+from sentinel.version import code_version
 
 
 class SentinelPipeline:
@@ -38,18 +41,22 @@ class SentinelPipeline:
         self.cache_root = cache_root or Path(".sentinel/snapshots")
         self.agent_cache_root = agent_cache_root or Path(".sentinel/agent-runs")
 
+    def _models(self) -> dict[str, str]:
+        """The models and reasoning setting in use; empty for an offline scan."""
+        names = ("model", "code_model", "review_model", "reasoning_effort")
+        found = {name: getattr(self.runtime, name, None) for name in names}
+        return {name: str(value) for name, value in found.items() if value is not None}
+
     def _agent_graph_checkpoint(
         self, observations: RepositoryAssetGraph, profile: ScanProfile | None = None
     ) -> Path:
-        model_id = str(getattr(self.runtime, "model", "unknown"))
-        effort = getattr(self.runtime, "reasoning_effort", "auto")
-        if effort != "auto":
-            model_id = f"{model_id}|reasoning_effort={effort}"
-        # v5: keyed by the profile fields that affect the graph, so a discovery-budget change
+        # The graph specialists use the code and review models too, so all three are in the key.
+        model_id = json.dumps(self._models(), sort_keys=True)
+        # Keyed by the profile fields that affect the graph, so a discovery-budget change
         # builds a fresh graph while Module II budgets and concurrency do not.
         profile_key = json.dumps(profile.discovery_identity() if profile else None, sort_keys=True)
         key = hashlib.sha256(
-            f"agentic-graph-v5:{observations.digest}:{model_id}:{profile_key}".encode()
+            f"agentic-graph-v6:{observations.digest}:{model_id}:{profile_key}".encode()
         ).hexdigest()
         return self.agent_cache_root / key / "repository-graph.json"
 
@@ -57,14 +64,19 @@ class SentinelPipeline:
         self, observations: RepositoryAssetGraph, profile: ScanProfile | None = None
     ) -> RepositoryAssetGraph | None:
         path = self._agent_graph_checkpoint(observations, profile)
-        if not path.exists():
+
+        def parse(text: str) -> RepositoryAssetGraph:
+            payload = json.loads(text)
+            if (payload["schema_version"], payload["observation_digest"]) != (
+                1,
+                observations.digest,
+            ):
+                raise ValueError("saved graph is for another version or repository")
+            return RepositoryAssetGraph.model_validate(payload["graph"])
+
+        graph = read_cache(path, parse)
+        if graph is None:
             return None
-        payload = json.loads(path.read_text(encoding="utf-8"))
-        if payload.get("schema_version") != 1:
-            return None
-        if payload.get("observation_digest") != observations.digest:
-            return None
-        graph = RepositoryAssetGraph.model_validate(payload["graph"])
         observed_assets = {asset.asset_id: asset for asset in observations.assets}
         assets = tuple(
             asset.model_copy(
@@ -88,10 +100,8 @@ class SentinelPipeline:
         graph: RepositoryAssetGraph,
         profile: ScanProfile | None = None,
     ) -> None:
-        path = self._agent_graph_checkpoint(observations, profile)
-        path.parent.mkdir(parents=True, exist_ok=True)
-        temporary = path.with_suffix(".tmp")
-        temporary.write_text(
+        write_cache(
+            self._agent_graph_checkpoint(observations, profile),
             json.dumps(
                 {
                     "schema_version": 1,
@@ -104,9 +114,7 @@ class SentinelPipeline:
                 sort_keys=True,
                 separators=(",", ":"),
             ),
-            encoding="utf-8",
         )
-        temporary.replace(path)
 
     def scan(
         self,
@@ -117,13 +125,21 @@ class SentinelPipeline:
         max_candidates: int | None = None,
         profile: ScanProfile | str | None = None,
         progress: Callable[[str], None] | None = None,
+        max_tokens: int | None = None,
+        exclude: Iterable[Path] = (),
     ) -> ScanBundle:
         """Run the immutable pipeline. `max_candidates` defaults to the profile's budget.
 
         Per-stage usage and run events are recorded on the returned bundle; `progress`, when
         given, receives one human-readable line per stage and event as they happen.
+
+        `max_tokens` limits this run's input plus output tokens. Reaching it before the candidate
+        list is complete raises TokenLimitReached. After that, the bundle is returned with the
+        remaining reviews marked not analyzed and no plan. Finished work is cached either way.
+
+        `exclude` names files inside `source` to leave out, such as this scan's own output file.
         """
-        telemetry = RunTelemetry(progress)
+        telemetry = RunTelemetry(progress, max_tokens=max_tokens)
         with collecting(telemetry):
             bundle = self._scan(
                 source,
@@ -131,6 +147,7 @@ class SentinelPipeline:
                 through=through,
                 max_candidates=max_candidates,
                 profile=profile,
+                exclude=exclude,
             )
         metrics, events = telemetry.snapshot()
         return bundle.model_copy(update={"run_metrics": metrics, "run_events": events})
@@ -143,6 +160,7 @@ class SentinelPipeline:
         through: Literal["module1", "module2", "module3"],
         max_candidates: int | None,
         profile: ScanProfile | str | None,
+        exclude: Iterable[Path],
     ) -> ScanBundle:
         selected = get_profile(
             profile
@@ -158,14 +176,17 @@ class SentinelPipeline:
                 pinned_commit_sha=acquired.commit_sha,
                 repository_identity=f"github:{acquired.owner}/{acquired.repository}",
                 acquisition_mode="API_ONLY",
+                omitted=acquired.omitted,
             )
         else:
-            observation_graph = self.extractor.extract(source)
-        partitions = (
-            partition_assets(observation_graph, max_hints=selected.partition_max_hints)
-            if selected.partitioned
-            else None
-        )
+            observation_graph = self.extractor.extract(source, exclude=exclude)
+        if selected.partitioned:
+            partitions = partition_assets(observation_graph, max_hints=selected.partition_max_hints)
+        else:
+            # One request for everything, unless the repository is too large for one.
+            partitions = split_if_large(whole_repository(observation_graph), observation_graph)
+            if len(partitions) == 1:
+                partitions = ()
         coverage: tuple[CoverageChecklistItem, ...] = ()
         if self.runtime is None:
             graph = observation_graph
@@ -179,10 +200,11 @@ class SentinelPipeline:
         else:
             cached_graph = self._load_agent_graph_checkpoint(observation_graph, selected)
             if cached_graph is None:
-                graph = AgenticRepositoryGraphBuilder(self.runtime).run(
-                    observation_graph, partitions=partitions, profile=selected
-                )
-                self._save_agent_graph_checkpoint(observation_graph, graph, selected)
+                builder = AgenticRepositoryGraphBuilder(self.runtime)
+                graph = builder.run(observation_graph, partitions=partitions, profile=selected)
+                # Finished partitions are saved one by one, so a rerun repeats only failed ones.
+                if not builder.failed_partitions:
+                    self._save_agent_graph_checkpoint(observation_graph, graph, selected)
             else:
                 graph = cached_graph
             module_one = AgenticModuleOne(self.runtime)
@@ -199,6 +221,7 @@ class SentinelPipeline:
             graph=graph,
             candidates=candidates,
             scan_profile=selected.name,
+            produced_by={**code_version(), **self._models()},
             module1_coverage=coverage,
         )
         if through == "module1":
@@ -217,5 +240,15 @@ class SentinelPipeline:
         bundle = bundle.model_copy(update={"graph": graph, "findings": findings})
         if through == "module2":
             return bundle
-        planning, optimization = ModuleThree(self.runtime).run(findings, graph, profile=selected)
+        try:
+            planning, optimization = ModuleThree(self.runtime).run(
+                findings, graph, profile=selected
+            )
+        except TokenLimitReached:
+            return bundle  # keep the reviews that were paid for; the event says why no plan exists
+        except Exception as exc:
+            # The same for a provider failure or a plan that stayed invalid.
+            detail = f"{type(exc).__name__}: {redact_secrets(str(exc), limit=500)}"
+            emit("planning_failed", "module3", detail)
+            return bundle
         return bundle.model_copy(update={"planning": planning, "optimization": optimization})

@@ -17,7 +17,7 @@ from sentinel.contracts import (
 from sentinel.phase0 import NAMESPACE
 from sentinel.profiles import ScanProfile
 from sentinel.secrets import redact_secrets
-from sentinel.telemetry import parallel_map
+from sentinel.telemetry import TokenLimitReached, current, parallel_map
 
 
 class InvalidAgentProposal(ValueError):
@@ -41,7 +41,7 @@ def independent_verdict(
     """What the reviewer's own checks establish, which can be weaker than what it claims.
 
     `read` holds the source spans the reviewer itself opened, so evidence it did not read never
-    counts. Every condition must be shown to support a finding; one shown control refutes it.
+    counts. Every condition must be shown to support a finding; one contradicted one refutes it.
     """
 
     def cites(refs: tuple[str, ...]) -> bool:
@@ -116,8 +116,13 @@ def reconcile_reviews(
                 f"{verdict}" + (f" ({open_conditions})" if open_conditions else ""),
             ),
             "analyst_summary": (
-                f"The two reviews disagree, so this is inconclusive. Independent review: "
-                f"{review.summary} First review: {proposal.analyst_summary}"
+                (
+                    "Both reviews reached the same verdict, but the second one did not show every "
+                    "condition in the source, so this is inconclusive."
+                    if review.verdict == wanted
+                    else "The two reviews disagree, so this is inconclusive."
+                )
+                + f" Second review: {review.summary} First review: {proposal.analyst_summary}"
             ),
         }
     return proposal.model_copy(update=update)
@@ -162,7 +167,11 @@ def validate_security_review(
     records = {item.evidence_id: item for item in graph.evidence}
     records.update(extra_evidence or {})
     evidence = set(records)
-    referenced = set(proposal.supporting_evidence_refs) | set(proposal.contradictory_evidence_refs)
+    referenced = {
+        *proposal.supporting_evidence_refs,
+        *proposal.contradictory_evidence_refs,
+        *(ref for node in proposal.related_nodes for ref in node.evidence_refs),
+    }
     if not referenced <= evidence:
         raise InvalidAgentProposal("proposal references unknown evidence")
     if any(item.asset_id not in assets for item in proposal.related_nodes):
@@ -253,6 +262,8 @@ class ModuleTwo:
                     independent_verdict=proposal.independent_verdict,
                 )
             except Exception as exc:
+                over_limit = isinstance(exc, TokenLimitReached)
+                failure = "token_limit" if over_limit else "provider_failure"
                 return DetectedVulnerabilityRow(
                     finding_id=finding_id(graph, candidate),
                     snapshot_id=graph.snapshot.snapshot_id,
@@ -264,21 +275,36 @@ class ModuleTwo:
                     ),
                     verification_status=VerificationStatus.NOT_ANALYZED,
                     criticality="unknown",
-                    criticality_basis="Agent transaction failed closed",
+                    criticality_basis=(
+                        "Not reviewed" if over_limit else "Agent transaction failed closed"
+                    ),
                     related_nodes=(),
                     relationship_explanation="No semantic relationship accepted",
                     source_sink_evidence_refs=(),
                     contradictory_evidence_refs=(),
                     assumptions=(
-                        f"provider_failure:{type(exc).__name__}",
+                        f"{failure}:{type(exc).__name__}",
                         f"failure_detail:{redact_secrets(str(exc), limit=500)}",
                     ),
-                    analyst_summary="No verdict was accepted because the typed review failed.",
+                    analyst_summary=(
+                        "Not reviewed: the scan reached its token limit first."
+                        if over_limit
+                        else "No verdict was accepted because the typed review failed."
+                    ),
                 )
 
         # Reviews are isolated transactions; run them concurrently and keep candidate order.
         workers = profile.review_concurrency if profile else 1
-        findings = tuple(parallel_map(review, candidates, workers))
+        findings: tuple[DetectedVulnerabilityRow, ...] = ()
+        telemetry = current()
+        if telemetry is not None and (limit := telemetry.token_limit) is not None:
+            # Only a whole review is saved. If several shared the last tokens, none might finish,
+            # and repeating the command would never get further. So the first one that is not
+            # saved yet runs alone.
+            before = limit.used
+            while len(findings) < len(candidates) and limit.used == before:
+                findings += (review(candidates[len(findings)]),)
+        findings += tuple(parallel_map(review, candidates[len(findings) :], workers))
         known = {item.evidence_id for item in graph.evidence}
         cited = dict.fromkeys(
             reference
@@ -286,6 +312,7 @@ class ModuleTwo:
             for reference in (
                 *finding.source_sink_evidence_refs,
                 *finding.contradictory_evidence_refs,
+                *(ref for node in finding.related_nodes for ref in node.evidence_refs),
             )
             if reference not in known and reference in observed
         )

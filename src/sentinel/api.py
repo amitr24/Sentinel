@@ -1,15 +1,18 @@
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Annotated, Literal
 from uuid import UUID
 
 from fastapi import BackgroundTasks, Depends, FastAPI, Header, HTTPException, Response, status
 from pydantic import BaseModel, ConfigDict, Field
+from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from sentinel.agents.runtime import DeepAgentsRuntime
 from sentinel.approval import ApprovalLedger, proposal_digest
 from sentinel.config import get_settings
 from sentinel.contracts import ApprovalScope, ProposalDecision
+from sentinel.github import parse_github_url
 from sentinel.knowledge_graph import KnowledgeGraphIndex
 from sentinel.pipeline import SentinelPipeline
 from sentinel.secrets import redact_secrets
@@ -43,12 +46,10 @@ class ScanRequest(BaseModel):
     repository_url: str
     ref: str = "HEAD"
     scan_profile: Literal["fast", "balanced", "deep"] = "balanced"
-    allow_sandbox_tests: bool = False
     # Defaults to the scan profile's candidate budget.
     max_candidates: int | None = Field(default=None, ge=1, le=10_000)
-    requested_modules: tuple[Literal["phase0", "module1", "module2", "module3"], ...] = (
-        "phase0",
-        "module1",
+    requested_modules: tuple[Literal["phase0", "module1", "module2", "module3"], ...] = Field(
+        default=("phase0", "module1"), min_length=1
     )
 
 
@@ -65,8 +66,11 @@ def create_app(
     *,
     pipeline: SentinelPipeline | None = None,
     store: MemoryStore | None = None,
+    local_root: Path | None = None,
 ) -> FastAPI:
+    """`local_root` lets callers scan folders inside it. Without it, only GitHub URLs work."""
     settings = get_settings()
+    local_root = local_root or settings.api_local_root
     if pipeline is None:
         runtime = (
             DeepAgentsRuntime(
@@ -81,24 +85,43 @@ def create_app(
     store = store or MemoryStore()
     ledger = ApprovalLedger()
     app = FastAPI(title="SENTINEL API", version="1.0.0")
+    # Without this, a web page could reach a locally running API through a name it controls.
+    app.add_middleware(
+        TrustedHostMiddleware,
+        allowed_hosts=[host.strip() for host in settings.api_allowed_hosts.split(",")],
+    )
     app.state.pipeline = pipeline
     app.state.store = store
     app.state.approval_ledger = ledger
 
-    def execute(scan_id: UUID, request: ScanRequest) -> None:
+    def check_source(source: str) -> None:
+        """Refuse anything but a GitHub URL or a folder inside the allowed local root."""
+        try:
+            # Looking at a \\server\share path would already contact that server.
+            if (
+                local_root is not None
+                and "://" not in source
+                and not source.replace("/", "\\").startswith("\\\\")
+            ):
+                path = Path(source).resolve()
+                if path.is_relative_to(local_root.resolve()) and path.exists():
+                    return
+            parse_github_url(source)
+        except (OSError, ValueError) as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    def last_module(request: ScanRequest) -> Literal["module1", "module2", "module3"]:
         requested = set(request.requested_modules)
-        through: Literal["module1", "module2", "module3"] = (
-            "module3"
-            if "module3" in requested
-            else "module2"
-            if "module2" in requested
-            else "module1"
-        )
+        if "module3" in requested:
+            return "module3"
+        return "module2" if "module2" in requested else "module1"
+
+    def execute(scan_id: UUID, request: ScanRequest) -> None:
         try:
             bundle = pipeline.scan(
                 request.repository_url,
                 ref=request.ref,
-                through=through,
+                through=last_module(request),
                 max_candidates=request.max_candidates,
                 profile=request.scan_profile,
             )
@@ -111,14 +134,20 @@ def create_app(
         request: ScanRequest,
         background: BackgroundTasks,
         idempotency_key: Annotated[str, Header(alias="Idempotency-Key")],
-        _: Annotated[Principal, Depends(require("Analyst", "SecurityReviewer", "TenantAdmin"))],
+        actor: Annotated[Principal, Depends(require("Analyst", "SecurityReviewer", "TenantAdmin"))],
     ) -> dict[str, object]:
-        record, created = store.create_scan(
-            key=idempotency_key,
-            source=request.repository_url,
-            ref=request.ref,
-            through=max(request.requested_modules),
-        )
+        check_source(request.repository_url)
+        try:
+            record, created = store.create_scan(
+                actor=actor.actor_id,
+                key=idempotency_key,
+                request=request.model_dump_json(),
+                source=request.repository_url,
+                ref=request.ref,
+                through=last_module(request),
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
         if created:
             background.add_task(execute, record.scan_id, request)
         return {

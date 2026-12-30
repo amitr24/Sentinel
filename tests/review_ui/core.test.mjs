@@ -78,9 +78,13 @@ test('filters, counts and pages agree and cover every issue once', () => {
   assert.equal(core.paginate(150, NaN, 100).page, 1);
 });
 
-test('search ignores case, covers all areas, and treats symbols as text', () => {
+test('search ignores case and word order, stays in the area, and treats symbols as text', () => {
   const index = core.buildIndex(run(40).rows, () => 'Plain Name');
-  assert.equal(core.filterIndex(index, { query: ' PLAIN name ', area: 'area-0' }).total, 40);
+  assert.equal(core.filterIndex(index, { query: ' NAME plain ' }).total, 40);
+  const area = core.filterIndex(index, { area: 'area-0' }).total;
+  assert.ok(area < 40);
+  assert.equal(core.filterIndex(index, { query: 'plain', area: 'area-0' }).total, area);
+  assert.equal(core.filterIndex(index, { query: 'plain missing' }).total, 0);
   assert.equal(core.filterIndex(index, { query: '.*' }).total, 0);
   assert.equal(core.filterIndex(index, { query: '<b>inert' }).total, 40);
 });
@@ -105,6 +109,9 @@ test('a weakness reported twice in one file is paired by description', () => {
   const b = core.normalizeRun({}, [make('3', 'second', 'inconclusive'), make('4', 'first', 'refuted'), make('5', 'third', 'refuted')]);
   const result = core.compareRuns(a, b);
   assert.deepEqual([result.unchanged, result.changed.length, ids(result.onlyOther)], [2, 0, ['5']]);
+  // Every scan words its descriptions anew: the same two results in new words are not a change.
+  const c = core.normalizeRun({}, [make('6', 'a new wording', 'inconclusive'), make('7', 'one more', 'refuted')]);
+  assert.deepEqual([core.compareRuns(a, c).unchanged, core.compareRuns(a, c).changed.length], [2, 0]);
 });
 
 test('an export is repeatable and loads back with the same issues and notes', () => {
@@ -132,6 +139,12 @@ test('notes never change results, and malformed notes are dropped', () => {
   assert.deepEqual(core.cleanTriage({ [first.id]: { status: 'approved', note: '', lines: '' }, [second.id]: { status: 'constructor', note: 'kept', lines: '9-2' }, bad: null }), { [second.id]: { status: '', note: 'kept', lines: '' } });
   assert.deepEqual(core.cleanTriage('nonsense'), {});
   assert.equal(core.cleanTriage({ a: { note: 'x'.repeat(5000) } }).a.note.length, core.NOTE_LIMIT);
+});
+
+test('importing notes adds missing ones, keeps existing ones, and counts the ones that differ', () => {
+  const [a, b, c] = saved.rows.map((row) => row.id), note = (text) => ({ status: '', note: text, lines: '' });
+  const { added, differing } = core.mergeNotes(saved, { [a]: note('mine'), [b]: note('same') }, { [a]: note('theirs'), [b]: note('same'), [c]: note('new'), unknown: note('x') });
+  assert.deepEqual([added, differing], [{ [c]: note('new') }, 1]);
 });
 
 test('line ranges', () => {

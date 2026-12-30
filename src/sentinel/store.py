@@ -28,22 +28,30 @@ class MemoryStore:
     def __init__(self) -> None:
         self._lock = Lock()
         self.scans: dict[UUID, ScanRecord] = {}
-        self.idempotency: dict[str, UUID] = {}
+        # (caller, key) -> scan and the request it was created for.
+        self.idempotency: dict[tuple[UUID, str], tuple[UUID, str]] = {}
         self.approvals: list[ApprovalEvent] = []
 
     def create_scan(
-        self, *, key: str, source: str, ref: str, through: str
+        self, *, actor: UUID, key: str, request: str, source: str, ref: str, through: str
     ) -> tuple[ScanRecord, bool]:
+        """Create a scan, or return the one this caller already created with the same key.
+
+        Raises ValueError when the key was used for a different request.
+        """
         with self._lock:
-            if key in self.idempotency:
-                return self.scans[self.idempotency[key]], False
+            if known := self.idempotency.get((actor, key)):
+                scan_id, original = known
+                if original != request:
+                    raise ValueError("this Idempotency-Key was used for a different request")
+                return self.scans[scan_id], False
             record = ScanRecord(
                 source=source,
                 requested_ref=ref,
                 requested_through=through,
             )
             self.scans[record.scan_id] = record
-            self.idempotency[key] = record.scan_id
+            self.idempotency[actor, key] = (record.scan_id, request)
             return record, True
 
     def get_scan(self, scan_id: UUID) -> ScanRecord:

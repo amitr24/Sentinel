@@ -1,12 +1,14 @@
 from __future__ import annotations
 
 import hashlib
+import itertools
 import json
 import logging
 import os
 import re
 import threading
 import time
+from collections.abc import Callable
 from pathlib import Path
 from typing import Annotated, Any, Protocol, cast
 
@@ -14,6 +16,7 @@ from langchain.agents.middleware import AgentMiddleware
 from langchain_core.messages import ToolMessage
 from pydantic import Field
 
+from sentinel.cache import read_cache, write_cache
 from sentinel.contracts import (
     CoverageChecklistItem,
     DetectedVulnerabilityRow,
@@ -28,6 +31,7 @@ from sentinel.contracts import (
     PlanningProposal,
     PlanningSpecialistReview,
     PotentialVulnerabilityRow,
+    ProposalDecision,
     RelatedAsset,
     RepositoryAssetGraph,
     RepositoryGraphAgentOutput,
@@ -38,9 +42,9 @@ from sentinel.contracts import (
 from sentinel.knowledge_graph import KnowledgeGraphIndex, load_predefined_graph
 from sentinel.partitions import Partition
 from sentinel.profiles import ScanProfile, get_profile
-from sentinel.secrets import redact_secrets
+from sentinel.secrets import redact_secrets, redact_text
+from sentinel.telemetry import TokenLimitReached, emit
 from sentinel.telemetry import current as current_telemetry
-from sentinel.telemetry import emit
 
 FILESYSTEM_TOOLS = frozenset({"ls", "write_file", "edit_file", "delete", "glob", "grep", "execute"})
 logger = logging.getLogger(__name__)
@@ -49,6 +53,14 @@ logger = logging.getLogger(__name__)
 # OpenAI Chat Completions protocol and are driven through LangChain's OpenAI client.
 OPENAI_COMPATIBLE_PROVIDERS: dict[str, tuple[str, str, str]] = {
     "moonshot": ("MOONSHOT_API_KEY", "MOONSHOT_BASE_URL", "https://api.moonshot.ai/v1"),
+    "openrouter": ("OPENROUTER_API_KEY", "OPENROUTER_BASE_URL", "https://openrouter.ai/api/v1"),
+}
+
+# Providers whose key variables are known. Others report their own missing key.
+PROVIDER_KEYS: dict[str, tuple[str, ...]] = {
+    "openai": ("OPENAI_API_KEY",),
+    "anthropic": ("ANTHROPIC_API_KEY",),
+    "google_genai": ("GOOGLE_API_KEY", "GEMINI_API_KEY"),
 }
 
 # Module I is discovery-only. Any of these phrases in a hypothesis or discovery basis is treated
@@ -61,6 +73,9 @@ MODULE_ONE_WORDING_RULE = (
     "'repository is safe' in hypothesis or discovery_basis, not even negated; say 'untested' "
     "or 'requires Module II review' instead."
 )
+
+# A provider's "high demand" outlasts the client's own quick retries.
+OVERLOAD_WAIT_SECONDS = 60
 
 # Model-facing aliases. Canonical asset and evidence IDs are 64-hex digests that models copy
 # unreliably, so tools and packets present exact short handles (A######, E######) and the
@@ -99,8 +114,10 @@ VERDICT_RUBRIC = (
     "network exposure, runtime configuration, exploit success) belong in assumptions and do not by "
     "themselves lower a verdict to inconclusive. 'confirmed' additionally requires those facts to "
     "be evidenced, so it is rare in static review. 'inconclusive' means a code-level precondition "
-    "was not verified in source or the source is ambiguous. 'refuted' requires source lines "
-    "showing an effective control, cited as contradictory evidence. "
+    "was not verified in source or the source is ambiguous. 'refuted' requires source lines, "
+    "cited as contradictory evidence, that show either an effective control or that a condition "
+    "the weakness needs is false (for example, the value is a constant). A check or an explicit "
+    "field list is effective only if it covers every sensitive field and route in the hypothesis. "
     "The verdict is about this candidate's specific weakness: check its defining condition in "
     "weakness_documentation (for server-side request forgery the caller must influence the "
     "request's destination host or scheme, not only a path or query value under a fixed base "
@@ -112,9 +129,19 @@ VERDICT_RUBRIC = (
     "hypothesis names the wrong function or path but the same weakness is directly shown "
     "elsewhere in the primary file or the handlers it routes to, judge that code, and describe "
     "the corrected location in analyst_summary; refute only when the inspected handlers for "
-    "this weakness all show an effective control. Cite the narrowest spans that show each "
-    "point: re-read just those lines (at most 60) to get their own S###### handle, including "
-    "at least one span in the candidate's primary file."
+    "this weakness all show an effective control. "
+)
+# Only for agents that can read source. The supervisor cannot, and must not be told to.
+CITE_RULE = (
+    "Cite the narrowest spans that show each point: re-read just those lines (at most 60) to get "
+    "their own S###### handle, including at least one span in the candidate's primary file."
+)
+# A missing server-side check can only be shown in the code that would have to make it.
+PRIMARY_ASSET_RULE = (
+    "The primary asset must be the file where the missing or faulty control would have to be. "
+    "Code that only calls a server cannot show that the server lacks a check. If the code that "
+    "would enforce the control is outside this partition, emit no candidate for it: name the "
+    "endpoint in coverage_warnings instead."
 )
 MODULE_TWO_SPECIALISTS = frozenset(
     {"traversal", "code-analysis", "dependency-config", "ai-security"}
@@ -126,10 +153,52 @@ PROSE_RULE = (
 )
 
 
+MAX_REJECTED_ANSWERS = 4
+# The library moves a longer request (200,000 characters) or tool result (80,000) to a file and
+# shows the agent only a short preview.
+MAX_PACKET_CHARS = 190_000
+MAX_RESULT_CHARS = 70_000
+MAX_LEADS_CHARS = 30_000
+REVIEWS_CHARS = 40_000  # room for the specialist reviews that are added to a packet later
+
+# The skill each agent works by. It sees only its own: the list is part of every model call.
+AGENT_SKILLS = {
+    "repository-graph": "repository-graph-construction",
+    "module1": "module1-candidate-discovery",
+    "independent-review": "evidence-adjudication",
+    "traversal": "repository-traversal",
+    "code-analysis": "code-security-review",
+    "dependency-config": "dependency-config-review",
+    "ai-security": "ai-trust-boundary-review",
+    "graph-impact": "graph-impact-planning",
+    "remediation": "remediation-planning",
+    "functional-constraint": "functional-constraints",
+    "governance": "governance-planning",
+    "plan-review": "plan-review",
+}
+BATCH_RULE = (
+    "Ask for everything you already know you need in one turn: several tool calls together cost "
+    "far less than one after another. "
+)
+
+
+FREE_FILE_READS = 6
+FILE_RULE = (
+    "read_file opens only your own instructions under /skills/, never repository source. Source is "
+    "read with read_source_span and a path exactly as listed; an agent without that tool delegates "
+    "the reading to a specialist that has it. "
+)
+WRONG_FILE_TOOL = (
+    "read_file cannot open this path. That says nothing about the repository: the file may well "
+    f"exist. {FILE_RULE.strip()}"
+)
+REJECTED = "The typed response failed schema validation:"
+
+
 def _structured_output_retry(exc: Exception) -> str:
     """Feed the concrete schema error back so the model can repair its typed response."""
     return (
-        "The typed response failed schema validation:\n"
+        f"{REJECTED}\n"
         f"{redact_secrets(str(exc), limit=4_000)}\n"
         "Correct only the invalid fields. Use only the fields defined by the response schema "
         "(extra fields are forbidden), keep evidence and asset handles exact, and call the "
@@ -149,7 +218,8 @@ class ContractRepairFailed(RuntimeError):
 
 
 class ToolBudgetMiddleware(AgentMiddleware):  # type: ignore[type-arg]
-    """Enforce a per-transaction tool-call budget at the tool-execution boundary.
+    """Enforce a per-transaction tool-call budget at the tool-execution boundary, and a limit on
+    invalid typed responses within one agent run.
 
     Typed responses (ToolStrategy) are produced by the model node and never pass through tool
     execution, so they are exempt by construction: an agent over budget can always answer. Calls
@@ -157,6 +227,9 @@ class ToolBudgetMiddleware(AgentMiddleware):  # type: ignore[type-arg]
     is counted in model turns, not calls: one turn may request many tools in parallel before the
     model has seen any refusal. A model that still calls tools in more than `grace` turns after
     being refused aborts the transaction.
+
+    `read_file` opens only the agent's own instructions. Real models also try it on source files, so
+    its first few calls are free, and a miss names the tool that does read source.
     """
 
     def __init__(
@@ -173,6 +246,7 @@ class ToolBudgetMiddleware(AgentMiddleware):  # type: ignore[type-arg]
         self.content_chars = 0
         self.executed = 0
         self.refused = 0
+        self.free_reads = 0
         self._refused_turns: set[str] = set()
         self._lock = threading.Lock()
 
@@ -196,6 +270,9 @@ class ToolBudgetMiddleware(AgentMiddleware):  # type: ignore[type-arg]
 
     def _admit(self, request: Any) -> bool:
         with self._lock:
+            if request.tool_call["name"] == "read_file" and self.free_reads < FREE_FILE_READS:
+                self.free_reads += 1
+                return True
             within_content = self.content_limit is None or self.content_chars < self.content_limit
             if self.executed < self.limit and within_content:
                 self.executed += 1
@@ -229,40 +306,111 @@ class ToolBudgetMiddleware(AgentMiddleware):  # type: ignore[type-arg]
             status="error",
         )
 
-    def _record(self, result: Any) -> Any:
+    def _record(self, request: Any, result: Any) -> Any:
         content = getattr(result, "content", None)
+        if request.tool_call["name"] == "read_file" and str(content).startswith("Error"):
+            return ToolMessage(
+                content=WRONG_FILE_TOOL,
+                tool_call_id=request.tool_call["id"],
+                name="read_file",
+                status="error",
+            )
         if content is not None:
             with self._lock:
                 self.content_chars += len(str(content))
         return result
 
+    def _check_answers(self, request: Any) -> None:
+        """Stop an agent that keeps answering in the wrong form.
+
+        The library would ask again thousands of times. Counting in the conversation, not on this
+        object, gives every delegation to the same specialist its own count."""
+        rejected, last, previous = 0, "", None
+        for message in request.messages:
+            wrong = isinstance(message, ToolMessage) and str(message.content).startswith(REJECTED)
+            if wrong and not previous:  # one turn can hold several rejected answers
+                rejected += 1
+            if wrong:
+                last = str(message.content)
+            previous = wrong
+        if rejected > MAX_REJECTED_ANSWERS:
+            raise ContractRepairFailed(
+                f"{self.label} failed validation more than {MAX_REJECTED_ANSWERS} times: "
+                f"{last[len(REJECTED) : 500].strip()}"
+            )
+
+    def wrap_model_call(self, request: Any, handler: Any) -> Any:
+        self._check_answers(request)
+        return handler(request)
+
+    async def awrap_model_call(self, request: Any, handler: Any) -> Any:
+        self._check_answers(request)
+        return await handler(request)
+
+    def _failed_delegation(self, request: Any, exc: ContractRepairFailed) -> ToolMessage:
+        """One specialist without a valid answer does not end the work of the others."""
+        emit("contract_errors", self.label, str(exc))
+        return ToolMessage(
+            content=(
+                "This specialist gave no valid answer, so nothing it said may be used. Ask another "
+                "specialist, or record what stays unknown."
+            ),
+            tool_call_id=request.tool_call["id"],
+            name=request.tool_call["name"],
+            status="error",
+        )
+
     def wrap_tool_call(self, request: Any, handler: Any) -> Any:
         if not self._admit(request):
             return self._refusal(request)
-        return self._record(handler(request))
+        try:
+            return self._record(request, handler(request))
+        except ContractRepairFailed as exc:
+            return self._failed_delegation(request, exc)
 
     async def awrap_tool_call(self, request: Any, handler: Any) -> Any:
         if not self._admit(request):
             return self._refusal(request)
-        return self._record(await handler(request))
+        try:
+            return self._record(request, await handler(request))
+        except ContractRepairFailed as exc:
+            return self._failed_delegation(request, exc)
 
 
 def _typed_response(schema: type[Any]) -> Any:
     """Tool-calling structured output with validation feedback.
 
     A bare schema lets LangChain pick provider-native structured output, which has no retry
-    path: one extra field from the model aborts the whole transaction.
+    path: one extra field from the model aborts the whole transaction. ToolBudgetMiddleware
+    limits how often an agent may try again.
     """
     from langchain.agents.structured_output import ToolStrategy
 
     return ToolStrategy(schema, handle_errors=_structured_output_retry)
 
 
+def _present_features(features: dict[str, Any]) -> dict[str, Any]:
+    """Parser facts worth reading: an absent one is empty or false."""
+    return {key: value for key, value in features.items() if value not in (None, False, "", [], {})}
+
+
+def _fitting(rows: list[Any], limit: int = MAX_RESULT_CHARS) -> list[Any]:
+    """The first rows that fit one tool result; the library would replace a larger one by a short
+    preview. At least one row is kept."""
+    size = 0
+    for index, row in enumerate(rows):
+        size += len(json.dumps(row, default=str)) + 2
+        if size > limit and index:
+            return rows[:index]
+    return rows
+
+
 HANDLE_OUTPUT_RULE = (
     "Identifier rule: in every output field whose name contains asset_id use the exact A###### "
     "handle, and in every evidence field use the exact E###### handle, as shown in asset_catalog "
-    "and tool results. Copy handles character-for-character; never shorten, guess, or invent "
-    "one. The orchestrator resolves handles to canonical immutable IDs."
+    "and tool results. A range such as E000061-E000065 in asset_catalog lists handles; cite single "
+    "ones. Copy handles character-for-character; never shorten, guess, or invent one. The "
+    "orchestrator resolves handles to canonical immutable IDs."
 )
 
 # Module II only: its toolbox turns every source span read into a citable S###### handle. Other
@@ -272,9 +420,26 @@ REVIEW_HANDLE_RULE = (
     "handle, and in every evidence field use an exact evidence handle: E###### (catalog "
     "evidence) or S###### (a source span returned by read_source_span in this review; equally "
     "valid and preferred for claims about what code does). Copy handles character-for-character "
-    "from asset_catalog and tool results; never shorten, guess, or invent one. The orchestrator "
-    "resolves handles to canonical immutable IDs."
+    "from asset_catalog and tool results; never shorten, guess, or invent one. A range such as "
+    "E000061-E000065 lists handles; cite single ones. The orchestrator resolves handles to "
+    "canonical immutable IDs."
 )
+
+
+def model_problem(model_id: str) -> str | None:
+    """Why this model cannot be used, found without a network call, or None."""
+    provider, separator, name = model_id.partition(":")
+    if not separator or not provider or not name:
+        return f"--model must look like provider:model, for example openai:gpt-5.6-luna; got {model_id!r}"
+    compatible = OPENAI_COMPATIBLE_PROVIDERS.get(provider)
+    keys = (compatible[0],) if compatible else PROVIDER_KEYS.get(provider, ())
+    # Vertex AI signs in with Google Cloud credentials instead of a key.
+    vertex = os.getenv("GOOGLE_GENAI_USE_VERTEXAI", "").casefold() in {"1", "true"}
+    if provider == "google_genai" and vertex:
+        return None
+    if keys and not any(os.getenv(key) for key in keys):
+        return f"{' or '.join(keys)} is not set. Add it to a .env file in the folder you run from."
+    return None
 
 
 class SemanticRuntime(Protocol):
@@ -335,6 +500,7 @@ class EvidenceToolbox:
         # When enabled, every hash-verified source span an agent reads becomes a citable observed
         # evidence record (S###### handle), so verdicts can point at exact lines.
         self.mint_span_evidence = mint_span_evidence
+        self.max_matches = 20 if mint_span_evidence else 40
         self.max_span_lines = max_span_lines
         self.span_evidence: dict[str, EvidenceRef] = {}
         self._span_lock = threading.Lock()
@@ -386,14 +552,15 @@ class EvidenceToolbox:
         """Whether reading the snapshot could close this gap: a tracked text file, and lines of
         it that no agent in this review has read yet."""
         asset = self.by_path.get(gap.path)
-        if asset is None or asset.is_binary:
+        if asset is None or asset.is_binary or asset.features.get("secret_file"):
             return False
         spans = [item for item in self.span_evidence.values() if item.source_path == gap.path]
-        if gap.start_line is None:
-            return not spans
         read = {
             line for item in spans for line in range(item.start_line or 0, (item.end_line or 0) + 1)
         }
+        if gap.start_line is None:
+            # A partly read file can still hold the answer.
+            return not spans or len(read) < (asset.line_count or 0)
         return not set(range(gap.start_line, (gap.end_line or gap.start_line) + 1)) <= read
 
     def in_focus(self, asset_id: str) -> bool:
@@ -427,6 +594,24 @@ class EvidenceToolbox:
                 }
             )
         return rows
+
+    def hint_packet(self, *, with_evidence: bool = True) -> dict[str, Any]:
+        """The hint table, grouped by source file so that no path is repeated for each hint."""
+        by_source: dict[str, list[list[Any]]] = {}
+        for row in self.hint_table():
+            target = self.by_path[row["target"]].asset_id
+            by_source.setdefault(row["source"], []).append(
+                [
+                    row["hint_ref"],
+                    row["type"],
+                    # The catalog names files in focus; any other file needs its path here.
+                    self.handle_by_asset_id[target] if self.in_focus(target) else row["target"],
+                    row["confidence"],
+                    *([row["evidence"]] if with_evidence else []),
+                ]
+            )
+        columns = ["hint_ref", "type", "target", "confidence", "evidence"]
+        return {"columns": columns[: 5 if with_evidence else 4], "by_source_file": by_source}
 
     def present(self, value: Any) -> Any:
         """Rewrite canonical asset/evidence IDs in a tool result or packet to short handles."""
@@ -462,15 +647,28 @@ class EvidenceToolbox:
             return [self.present(item) for item in value]
         return value
 
+    @staticmethod
+    def _ranges(handles: list[str]) -> list[str]:
+        """Shorten runs of consecutive handles to "E000061-E000065"."""
+        shown: list[str] = []
+        for _, run in itertools.groupby(
+            enumerate(handles), key=lambda pair: (pair[1][0], int(pair[1][1:]) - pair[0])
+        ):
+            names = [handle for _, handle in run]
+            shown += names if len(names) < 3 else [f"{names[0]}-{names[-1]}"]
+        return shown
+
     def asset_catalog(self, only: set[str] | None = None) -> dict[str, dict[str, Any]]:
         """Return in-focus asset handles (optionally restricted to `only`) with path and evidence."""
         return {
             handle: {
                 "path": self.assets[asset_id].path,
-                "evidence_refs": [
-                    self.handle_by_evidence_id[evidence_id]
-                    for evidence_id in self.evidence_by_path.get(self.assets[asset_id].path, ())
-                ],
+                "evidence_refs": self._ranges(
+                    [
+                        self.handle_by_evidence_id[evidence_id]
+                        for evidence_id in self.evidence_by_path.get(self.assets[asset_id].path, ())
+                    ]
+                ),
             }
             for handle, asset_id in self.asset_handles.items()
             if self.in_focus(asset_id) and (only is None or asset_id in only)
@@ -482,10 +680,37 @@ class EvidenceToolbox:
             return reference
         return self.evidence_handles.get(reference.strip(), reference)
 
+    def readable(self, text: str) -> str:
+        """Replace handles in prose with the file and lines they stand for.
+
+        Handles are numbered per toolbox, so a reader cannot resolve them, and the same S000001
+        can mean different lines in two reviews."""
+
+        def expand(match: re.Match[str]) -> str:
+            handle = match.group(0)
+            if handle in self.asset_handles:
+                return self.assets[self.asset_handles[handle]].path
+            record = self.evidence.get(self.evidence_handles.get(handle, ""))
+            if record is None:
+                return handle
+            if record.start_line is None:
+                return record.source_path
+            end = record.end_line or record.start_line
+            lines = f"{record.start_line}-{end}" if end > record.start_line else f"{end}"
+            return f"{record.source_path}:{lines}"
+
+        return re.sub(r"\b[AES]\d{6}\b", expand, text)
+
     def resolve_evidence_references(self, references: tuple[str, ...]) -> tuple[str, ...]:
-        return tuple(
-            dict.fromkeys(self.resolve_evidence_reference(reference) for reference in references)
-        )
+        """Resolve each reference. A range copied from asset_catalog stands for all its handles."""
+        single: list[str] = []
+        for reference in references:
+            match = re.fullmatch(r"\s*([ES])(\d{6})-\1(\d{6})\s*", reference)
+            numbers = range(int(match[2]), int(match[3]) + 1) if match else range(0)
+            handles = [f"{match[1]}{number:06d}" for number in numbers[:1_000]] if match else []
+            known = bool(handles) and all(handle in self.evidence_handles for handle in handles)
+            single += handles if known else [reference]
+        return tuple(dict.fromkeys(self.resolve_evidence_reference(item) for item in single))
 
     def list_assets(
         self,
@@ -507,25 +732,29 @@ class EvidenceToolbox:
             and (not language or asset.language == language)
             and self.in_focus(asset.asset_id)
         ]
-        selected = rows[offset : offset + limit]
-        return self.present(
-            {
-                "assets": [
+        selected = _fitting(
+            [
+                self.present(
                     {
                         "asset_id": asset.asset_id,
                         "path": asset.path,
                         "node_type": asset.node_type.value,
                         "language": asset.language,
                         "parser_status": asset.parser_status.value,
-                        "features": asset.features,
+                        "features": _present_features(asset.features),
                         "evidence_refs": self.evidence_by_path.get(asset.path, []),
                     }
-                    for asset in selected
-                ],
+                )
+                for asset in rows[offset : offset + limit]
+            ]
+        )
+        return self.present(
+            {
+                "assets": selected,
                 "offset": offset,
                 "returned": len(selected),
                 "total_matching": len(rows),
-                "truncated": offset + limit < len(rows),
+                "truncated": offset + len(selected) < len(rows),
                 "limit_clamped": requested_limit != limit,
             }
         )
@@ -542,22 +771,21 @@ class EvidenceToolbox:
     def edge_hints(
         self,
         offset: Annotated[int, Field(ge=0)] = 0,
-        limit: Annotated[int, Field(ge=1, le=250)] = 100,
+        limit: Annotated[int, Field(ge=1, le=200)] = 200,
     ) -> dict[str, Any]:
         """Return bounded parser-produced relationship observations for agent adjudication."""
         if offset < 0:
             return {"error": "offset must be nonnegative", "edge_hints": []}
         requested_limit = limit
-        limit = max(1, min(limit, 250))
+        limit = max(1, min(limit, 200))
         rows = [
             self.edges[edge_id]
             for edge_id in self.hint_handles.values()
             if self.in_focus(self.edges[edge_id].source_asset_id)
         ]
-        selected = rows[offset : offset + limit]
-        return self.present(
-            {
-                "edge_hints": [
+        selected = _fitting(
+            [
+                self.present(
                     {
                         "hint_ref": self.handle_by_edge_id[edge.edge_id],
                         "source_asset_id": edge.source_asset_id,
@@ -566,9 +794,7 @@ class EvidenceToolbox:
                         "target_path": self.assets[edge.target_asset_id].path,
                         "edge_type": edge.edge_type.value,
                         "confidence": edge.confidence,
-                        "resolution_method": edge.resolution_method,
-                        "source_location": edge.source_location,
-                        "is_dynamic_unknown": edge.is_dynamic_unknown,
+                        **({"is_dynamic_unknown": True} if edge.is_dynamic_unknown else {}),
                         "evidence_refs": list(edge.evidence_refs),
                         "evidence_summaries": [
                             self.evidence[evidence_id].summary
@@ -576,12 +802,17 @@ class EvidenceToolbox:
                             if evidence_id in self.evidence
                         ],
                     }
-                    for edge in selected
-                ],
+                )
+                for edge in rows[offset : offset + limit]
+            ]
+        )
+        return self.present(
+            {
+                "edge_hints": selected,
                 "offset": offset,
                 "returned": len(selected),
                 "total_hints": len(rows),
-                "truncated": offset + limit < len(rows),
+                "truncated": offset + len(selected) < len(rows),
                 "limit_clamped": requested_limit != limit,
                 "warning": (
                     "These are deterministic observations, not the final repository graph. "
@@ -639,13 +870,14 @@ class EvidenceToolbox:
                 "matches": [],
             }
         requested_limit = limit
-        limit = max(1, min(limit, 40))
+        limit = max(1, min(limit, self.max_matches))
         prefix = path_prefix.replace("\\", "/").lstrip("/")
         needle = query.casefold()
         matches: list[dict[str, Any]] = []
         for asset in sorted(self.graph.assets, key=lambda item: item.path):
             if (
                 asset.is_binary
+                or asset.features.get("secret_file")
                 or (prefix and not asset.path.startswith(prefix))
                 or not self.in_focus(asset.asset_id)
             ):
@@ -664,18 +896,25 @@ class EvidenceToolbox:
                     "path": asset.path,
                     "matches": matches,
                 }
-            for number, line in enumerate(
-                raw.decode("utf-8", errors="replace").splitlines(), start=1
-            ):
+            text = raw.decode("utf-8", errors="replace")
+            shown: list[str] | None = None
+            for number, line in enumerate(text.splitlines(), start=1):
                 if needle in line.casefold():
+                    # In the whole file: one line of a private key does not look like a secret.
+                    shown = shown or redact_text(text).splitlines()
                     matches.append(
                         self.present(
                             {
                                 "asset_id": asset.asset_id,
                                 "path": asset.path,
                                 "line": number,
-                                "untrusted_source": redact_secrets(line.strip())[:500],
-                                "evidence_refs": asset.evidence_refs,
+                                "untrusted_source": shown[number - 1].strip()[:500],
+                                # A review cites the lines it reads, not the inventory record.
+                                **(
+                                    {}
+                                    if self.mint_span_evidence
+                                    else {"evidence_refs": asset.evidence_refs}
+                                ),
                             }
                         )
                     )
@@ -759,6 +998,35 @@ class EvidenceToolbox:
             "limit_clamped": requested_limit != limit,
         }
 
+    def weakness_documentation(self, entity_id: str) -> dict[str, Any]:
+        """One weakness and the names of its relatives. The full text of every relative is about
+        ten times larger, goes into every model call, and is a knowledge_neighborhood call away."""
+        if self.knowledge is None:
+            return {"error": "vulnerability knowledge graph is unavailable"}
+        entity = self.knowledge.entity(entity_id)
+        if entity is None:
+            return {"error": "unknown vulnerability knowledge entity", "entity_id": entity_id}
+        related = []
+        # Mitigations first: they name the controls to look for. Category membership says nothing.
+        rows = sorted(
+            self.knowledge.neighborhood(entity_id, limit=10_000),
+            key=lambda row: row.relation_type != "MITIGATED_BY",
+        )
+        for row in [row for row in rows if row.relation_type != "MEMBER_OF"][:25]:
+            outgoing = row.source_id == entity_id
+            other = self.knowledge.entity(row.target_id if outgoing else row.source_id)
+            if other is not None:
+                related.append(
+                    {
+                        "relation": row.relation_type
+                        if outgoing
+                        else f"inverse {row.relation_type}",
+                        "entity_id": other.entity_id,
+                        "name": other.name,
+                    }
+                )
+        return {"entity": entity.model_dump(mode="json"), "related": related}
+
     def graph_neighbors(
         self,
         asset_id: str,
@@ -772,7 +1040,7 @@ class EvidenceToolbox:
         depth = max(0, min(depth, 4))
         selected = {asset_id}
         frontier = {asset_id}
-        edges: list[dict[str, Any]] = []
+        edges: dict[str, dict[str, Any]] = {}
         for _ in range(depth):
             next_frontier: set[str] = set()
             for edge in self.graph.edges:
@@ -784,26 +1052,40 @@ class EvidenceToolbox:
                     or edge.target_asset_id == asset_id
                 )
                 if forward or backward:
-                    edges.append(edge.model_dump(mode="json"))
+                    edges[edge.edge_id] = {
+                        "edge_id": edge.edge_id,
+                        "source_asset_id": edge.source_asset_id,
+                        "target_asset_id": edge.target_asset_id,
+                        "edge_type": edge.edge_type.value,
+                        "confidence": edge.confidence,
+                        "source_location": edge.source_location,
+                        "evidence_refs": list(edge.evidence_refs),
+                        **({"is_dynamic_unknown": True} if edge.is_dynamic_unknown else {}),
+                    }
                     next_frontier.update((edge.source_asset_id, edge.target_asset_id))
             next_frontier -= selected
             selected |= next_frontier
             frontier = next_frontier
             if not frontier or len(selected) >= 50:
                 break
-        selected = set(sorted(selected)[:50])
+        # The requested file always stays, whatever its ID sorts as.
+        selected = {asset_id, *sorted(selected - {asset_id})[:49]}
         return self.present(
             {
                 "nodes": [
                     {
-                        **self.assets[item].model_dump(mode="json"),
+                        "asset_id": item,
+                        "path": self.assets[item].path,
+                        "node_type": self.assets[item].node_type.value,
+                        "language": self.assets[item].language,
+                        "features": _present_features(self.assets[item].features),
                         "evidence_refs": self.evidence_by_path.get(self.assets[item].path, []),
                     }
                     for item in sorted(selected)
                 ],
                 "edges": [
                     edge
-                    for edge in edges
+                    for edge in edges.values()
                     if edge["source_asset_id"] in selected and edge["target_asset_id"] in selected
                 ][:250],
                 "truncated": len(selected) >= 50,
@@ -826,6 +1108,8 @@ class EvidenceToolbox:
         asset = self.by_path[path]
         if asset.is_binary:
             return {"error": "binary asset contents are not exposed", "path": path}
+        if asset.features.get("secret_file"):
+            return {"error": "this file holds credentials and is not exposed", "path": path}
         target = (self.root / path).resolve()
         try:
             target.relative_to(self.root)
@@ -836,7 +1120,8 @@ class EvidenceToolbox:
 
         if hashlib.sha256(raw).hexdigest() != asset.content_sha256:
             return {"error": "source has drifted from the immutable snapshot", "path": path}
-        lines = raw.decode("utf-8", errors="replace").splitlines()
+        # Redacted before the lines are chosen, so a key that starts above the range is caught too.
+        lines = redact_text(raw.decode("utf-8", errors="replace")).splitlines()
         chosen = lines[start_line - 1 : end_line]
         citation: dict[str, Any] = {}
         if self.mint_span_evidence and chosen:
@@ -990,7 +1275,10 @@ class DeepAgentsRuntime:
         provider_options: dict[str, Any] = {}
         effort = getattr(self, "reasoning_effort", "auto")
         if effort == "auto":
-            effort = "none" if provider == "openai" else "provider-default"
+            openai_model = provider == "openai" or (
+                provider == "openrouter" and model_name.startswith("openai/")
+            )
+            effort = "none" if openai_model else "provider-default"
         if effort != "provider-default" and (provider == "openai" or compatible):
             provider_options["reasoning_effort"] = effort
         if compatible:
@@ -1011,27 +1299,76 @@ class DeepAgentsRuntime:
             **provider_options,
         )
 
-    def _invoke_stage(self, agent: Any, payload: dict[str, Any], stage: str) -> dict[str, Any]:
+    def _invoke_typed(
+        self, make_agent: Callable[[], Any], payload: dict[str, Any], stage: str, schema: type[Any]
+    ) -> tuple[Any, dict[str, Any]]:
+        """Run a stage until it returns its typed response; ask once more if it answers in prose.
+
+        A model that refuses or forgets the response tool ends the agent loop without a result.
+        That is a failed output, not a failed provider, so callers can fail closed for one item.
+        """
+        messages = list(payload["messages"])
+        longest = max(len(str(message["content"])) for message in messages)
+        if longest > MAX_PACKET_CHARS:
+            # The agent would see a preview and answer without knowing what it missed.
+            raise ContractRepairFailed(f"{stage} needs a {longest:,}-character request; too large")
+        for attempt in (1, 2):
+            result = self._invoke_stage(
+                make_agent,
+                {**payload, "messages": messages},
+                stage if attempt == 1 else f"{stage}:typed-response-retry",
+            )
+            structured = result.get("structured_response")
+            if isinstance(structured, schema):
+                return structured, result
+            try:
+                return schema.model_validate(structured), result
+            except ValueError as exc:
+                emit("contract_errors", stage, "the model returned no typed response")
+                problem = exc
+            messages = [
+                *payload["messages"],
+                {
+                    "role": "user",
+                    "content": (
+                        "The previous attempt ended without the typed response. Finish by calling "
+                        "the response tool. Record anything you could not assess in its coverage, "
+                        "gap or unknown fields."
+                    ),
+                },
+            ]
+        raise ContractRepairFailed(f"{stage} returned no typed response twice") from problem
+
+    def _invoke_stage(
+        self, make_agent: Callable[[], Any], payload: dict[str, Any], stage: str
+    ) -> dict[str, Any]:
         telemetry = current_telemetry()
         if telemetry is None:
-            return self._invoke_with_retries(agent, payload, stage, None)
+            return self._invoke_with_retries(make_agent, payload, stage, None)
         with telemetry.stage(stage) as counter:
-            return self._invoke_with_retries(agent, payload, stage, counter)
+            return self._invoke_with_retries(make_agent, payload, stage, counter)
 
     def _invoke_with_retries(
-        self, agent: Any, payload: dict[str, Any], stage: str, counter: Any
+        self, make_agent: Callable[[], Any], payload: dict[str, Any], stage: str, counter: Any
     ) -> dict[str, Any]:
+        """Each attempt builds a new agent: a retry starts the conversation over, so it must not
+        inherit a tool budget that the failed attempt already spent."""
         config = {"callbacks": [counter]} if counter is not None else None
         for attempt in range(1, self.max_stage_attempts + 1):
             try:
                 started = time.monotonic()
                 logger.info("Starting %s (attempt %d)", stage, attempt)
-                result = cast(dict[str, Any], agent.invoke(payload, config=config))
+                result = cast(dict[str, Any], make_agent().invoke(payload, config=config))
                 logger.info("Completed %s in %.1fs", stage, time.monotonic() - started)
                 return result
+            except TokenLimitReached:
+                raise  # not a provider failure: never retried, and callers report it as itself
+            except ContractRepairFailed:
+                raise  # the model answered, but never in the required form
             except Exception as exc:
                 text = f"{type(exc).__name__}: {exc}".casefold()
-                transient = any(
+                overloaded = any(word in text for word in ("503", "unavailable", "overloaded"))
+                transient = overloaded or any(
                     token in text
                     for token in (
                         "connection error",
@@ -1047,7 +1384,7 @@ class DeepAgentsRuntime:
                     raise RuntimeError(
                         f"{stage} failed on attempt {attempt}: {redact_secrets(str(exc))}"
                     ) from exc
-                time.sleep(min(2**attempt, 10))
+                time.sleep(OVERLOAD_WAIT_SECONDS if overloaded else min(2**attempt, 10))
         raise RuntimeError(f"{stage} failed without an exception")
 
     def _register_locked_profile(self, model_id: str) -> None:
@@ -1098,11 +1435,12 @@ class DeepAgentsRuntime:
         tools: list[Any],
         system_prompt: str,
         response_format: type[Any],
+        skill: str,
         tool_budget: int | None = None,
         budget_label: str = "agent",
         content_limit: int | None = None,
     ) -> Any:
-        """Compile one bounded Deep Agent role with the shared immutable skill mount."""
+        """Compile one bounded Deep Agent role. `skill` is its key in AGENT_SKILLS."""
         from deepagents import create_deep_agent
 
         budget = self.profile.specialist_tool_calls if tool_budget is None else tool_budget
@@ -1116,11 +1454,11 @@ class DeepAgentsRuntime:
                     if any(tool.name == "search_weaknesses" for tool in tools)
                     else ""
                 )
-                + f"You have a hard budget of {budget} tool calls; when it is "
+                + f"{BATCH_RULE}{FILE_RULE}You have a hard budget of {budget} tool calls; when it is "
                 "spent, tools are refused and you must return the typed response."
             ),
             response_format=_typed_response(response_format),
-            skills=["/skills/"],
+            skills=[f"/skills/{skill}/"],
             middleware=[
                 ToolBudgetMiddleware(budget, label=budget_label, content_limit=content_limit)
             ],
@@ -1153,7 +1491,7 @@ class DeepAgentsRuntime:
         }
         cache_material = json.dumps(
             {
-                "schema_version": 3,
+                "schema_version": 6,
                 "model": self.model,
                 "code_model": self.code_model,
                 "review_model": self.review_model,
@@ -1168,16 +1506,17 @@ class DeepAgentsRuntime:
         )
         cache_key = hashlib.sha256(cache_material.encode()).hexdigest()
         cache_path = self.specialist_cache_root / cache_key / "review.json"
-        if cache_path.exists():
-            cached = response_format.model_validate_json(cache_path.read_text(encoding="utf-8"))
+        cached = read_cache(cache_path, response_format.model_validate_json)
+        if cached is not None:
             emit("cache_hit", f"{stage}:specialist:{name}")
             return cached.model_copy(update={"specialist": name})
-        result = self._invoke_stage(
-            self._typed_agent(
+        review, _ = self._invoke_typed(
+            lambda: self._typed_agent(
                 model=model,
                 tools=tools,
                 system_prompt=system_prompt,
                 response_format=response_format,
+                skill="repository-graph" if stage.startswith("graph") else "module1",
                 tool_budget=tool_budget,
                 budget_label=f"{stage}:{name}",
             ),
@@ -1186,39 +1525,30 @@ class DeepAgentsRuntime:
                 "files": self._skill_files(),
             },
             f"{stage}:specialist:{name}",
-        )
-        structured = result.get("structured_response")
-        review = (
-            structured
-            if isinstance(structured, response_format)
-            else response_format.model_validate(structured)
+            response_format,
         )
         # Role identity is execution provenance assigned by the orchestrator. The model owns
         # conclusions and evidence; it cannot rename the role that actually ran.
         review = review.model_copy(update={"specialist": name})
-        cache_path.parent.mkdir(parents=True, exist_ok=True)
-        temporary = cache_path.with_suffix(".tmp")
-        temporary.write_text(review.model_dump_json(), encoding="utf-8")
-        temporary.replace(cache_path)
+        write_cache(cache_path, review.model_dump_json())
         return review
 
     @staticmethod
     def _canonicalize_repository_graph_output(
         output: RepositoryGraphAgentOutput, toolbox: EvidenceToolbox
     ) -> RepositoryGraphAgentOutput:
+        # One annotation per file: the first wins, because a second would stop the whole scan.
+        annotations: dict[str, Any] = {}
+        for annotation in output.asset_annotations:
+            asset_id = toolbox.resolve_asset_reference(annotation.asset_id)
+            refs = toolbox.resolve_evidence_references(annotation.evidence_refs)
+            annotations.setdefault(
+                asset_id,
+                annotation.model_copy(update={"asset_id": asset_id, "evidence_refs": refs}),
+            )
         return output.model_copy(
             update={
-                "asset_annotations": tuple(
-                    annotation.model_copy(
-                        update={
-                            "asset_id": toolbox.resolve_asset_reference(annotation.asset_id),
-                            "evidence_refs": toolbox.resolve_evidence_references(
-                                annotation.evidence_refs
-                            ),
-                        }
-                    )
-                    for annotation in output.asset_annotations
-                ),
+                "asset_annotations": tuple(annotations.values()),
                 "edges": tuple(
                     edge.model_copy(
                         update={
@@ -1281,6 +1611,11 @@ class DeepAgentsRuntime:
                             "observed_evidence_refs": toolbox.resolve_evidence_references(
                                 candidate.observed_evidence_refs
                             ),
+                            "hypothesis": toolbox.readable(candidate.hypothesis),
+                            "discovery_basis": toolbox.readable(candidate.discovery_basis),
+                            "untested_preconditions": tuple(
+                                map(toolbox.readable, candidate.untested_preconditions)
+                            ),
                         }
                     )
                     for candidate in output.candidates
@@ -1306,7 +1641,12 @@ class DeepAgentsRuntime:
                         "asset_id": asset_id,
                         # The path is derived from the resolved asset, never trusted from output.
                         "path": asset.path if asset is not None else node.path,
-                        "evidence_refs": toolbox.resolve_evidence_references(node.evidence_refs),
+                        # Context only, so an unknown reference is dropped rather than published.
+                        "evidence_refs": tuple(
+                            ref
+                            for ref in toolbox.resolve_evidence_references(node.evidence_refs)
+                            if ref in toolbox.evidence
+                        ),
                     }
                 )
             )
@@ -1336,6 +1676,10 @@ class DeepAgentsRuntime:
                     proposal.contradictory_evidence_refs
                 ),
                 "related_nodes": cls._canonicalize_related_nodes(proposal.related_nodes, toolbox),
+                "criticality_basis": toolbox.readable(proposal.criticality_basis),
+                "relationship_explanation": toolbox.readable(proposal.relationship_explanation),
+                "assumptions": tuple(map(toolbox.readable, proposal.assumptions)),
+                "analyst_summary": toolbox.readable(proposal.analyst_summary),
                 # Provenance is what actually executed, never what the supervisor claims.
                 "specialist_reviews": executed_specialists,
                 "independent_verdict": None,
@@ -1369,13 +1713,19 @@ class DeepAgentsRuntime:
                             "evidence_refs": toolbox.resolve_evidence_references(
                                 proposal.evidence_refs
                             ),
+                            # Only a person decides. The model fills in the same schema, and the
+                            # optimizer treats a decision as binding.
+                            "human_decision": ProposalDecision.PENDING,
                         }
                     )
                     for proposal in planning.remediations
                 ),
                 "governance": tuple(
                     control.model_copy(
-                        update={"affected_asset_ids": assets(control.affected_asset_ids)}
+                        update={
+                            "affected_asset_ids": assets(control.affected_asset_ids),
+                            "decision": ProposalDecision.PENDING,
+                        }
                     )
                     for control in planning.governance
                 ),
@@ -1524,6 +1874,7 @@ class DeepAgentsRuntime:
         knowledge_tools = [toolbox.search_weaknesses, toolbox.knowledge_neighborhood]
         tools = self._tools(
             [
+                toolbox.search_source,
                 toolbox.graph_neighbors,
                 toolbox.read_source_span,
                 toolbox.read_evidence,
@@ -1531,7 +1882,12 @@ class DeepAgentsRuntime:
             ]
         )
         graph_tools = self._tools(
-            [toolbox.graph_neighbors, toolbox.read_evidence, *knowledge_tools]
+            [
+                toolbox.search_source,
+                toolbox.graph_neighbors,
+                toolbox.read_evidence,
+                *knowledge_tools,
+            ]
         )
         source_tools = self._tools(
             [toolbox.read_source_span, toolbox.read_evidence, *knowledge_tools]
@@ -1580,6 +1936,7 @@ class DeepAgentsRuntime:
             prompt = (
                 "Coordinate Module III planning. Delegate graph impact, remediation, functional "
                 "constraints, governance, and independent plan review. Return one typed plan. "
+                f"{FILE_RULE}"
                 f"You have a hard budget of {profile.supervisor_tool_calls} tool/delegation calls."
             )
         else:
@@ -1597,10 +1954,11 @@ class DeepAgentsRuntime:
                     "system_prompt": (
                         "Assess every precondition and look for sanitizers or shared controls. "
                         "Read the exact lines of the source, the sink, and every check between "
-                        "them, following calls into other files. Each read_source_span result "
+                        "them, following calls into other files. Use search_source to find where "
+                        "a called function or a route's middleware is defined. Each read_source_span result "
                         "has an evidence_ref (S######): cite those handles for each precondition "
                         f"you establish or refute, and report them in your review. {PROSE_RULE} "
-                        f"{VERDICT_RUBRIC}"
+                        f"{VERDICT_RUBRIC}{CITE_RULE}"
                     ),
                     "tools": tools,
                     "model": self.code_client,
@@ -1625,7 +1983,8 @@ class DeepAgentsRuntime:
             ]
             prompt = (
                 "Coordinate one isolated Module II candidate review. Delegate traversal and the "
-                "relevant analyst. If a specialist answers without having read the relevant "
+                "relevant analyst. You cannot read source or the catalogs yourself: delegate every "
+                "read and lookup, and ask for the S###### handles you need. If a specialist answers without having read the relevant "
                 "source, delegate again with the exact file path and what to verify rather than "
                 "settling for inconclusive. In your proposal, cite the S###### handles that "
                 "show each established precondition in supporting_evidence_refs, and any that "
@@ -1635,15 +1994,16 @@ class DeepAgentsRuntime:
                 "questions that no file in this repository can answer. An independent reviewer "
                 "who does not see your verdict will check a decided verdict afterwards. "
                 f"{PROSE_RULE} "
-                f"{VERDICT_RUBRIC} Return one typed proposal. "
+                f"{VERDICT_RUBRIC} Return one typed proposal. {FILE_RULE}"
                 f"You have a hard budget of {profile.supervisor_tool_calls} tool/delegation calls."
             )
         stage = "module3" if planning else "module2"
         handle_rule = HANDLE_OUTPUT_RULE if planning else REVIEW_HANDLE_RULE
         for specialist in specialists:
+            specialist["skills"] = [f"/skills/{specialist['name']}/"]
             specialist["system_prompt"] = (
                 f"{specialist['system_prompt']} {CWE_GUIDANCE} {handle_rule} "
-                "You have a hard budget of "
+                f"{BATCH_RULE}{FILE_RULE}You have a hard budget of "
                 f"{profile.subagent_tool_calls} tool calls; then return your typed review."
             )
             specialist["middleware"] = [
@@ -1657,9 +2017,8 @@ class DeepAgentsRuntime:
             model=self.supervisor_client,
             tools=[],
             subagents=cast(Any, specialists),
-            system_prompt=f"{prompt} {CWE_GUIDANCE} {handle_rule}",
+            system_prompt=f"{prompt} {handle_rule}",
             response_format=_typed_response(response_format),
-            skills=["/skills/"],
             middleware=[
                 ToolBudgetMiddleware(
                     profile.supervisor_tool_calls,
@@ -1693,12 +2052,14 @@ class DeepAgentsRuntime:
                 "candidate set. Keep every specialist hypothesis that is supported by a real "
                 "observed evidence handle, even if earlier reviews cited a malformed ID: look up the "
                 "correct handle with the tools instead of dropping the hypothesis. Every candidate "
-                "needs observed evidence and untested preconditions. Never issue a verdict. Fill "
+                f"needs observed evidence and untested preconditions. {PRIMARY_ASSET_RULE} "
+                "Never issue a verdict. Fill "
                 "coverage_checklist with exactly one entry per owasp_api_top10 entity. "
                 f"{MODULE_ONE_WORDING_RULE} {HANDLE_OUTPUT_RULE} The orchestrator records role "
                 "provenance."
             ),
             response_format=ModuleOneAgentOutput,
+            skill="module1",
             tool_budget=profile.specialist_tool_calls,
             budget_label=f"{label}:synthesis",
         )
@@ -1723,8 +2084,8 @@ class DeepAgentsRuntime:
                 "Synthesize the canonical file/asset graph for one repository partition from the "
                 "three already-executed typed specialist reviews in the request. Inventory, syntax "
                 "facts, and parser edges are read-only observations, not final claims. "
-                "parser_edge_hints lists every parser observation sourced in this partition with "
-                "its cited evidence. Adjudicate each one by handle: put its hint_ref in "
+                "parser_edge_hints lists every parser observation sourced in this partition, by "
+                "source file, in the order that columns gives. Adjudicate each one by handle: put its hint_ref in "
                 "accepted_hint_refs, or in rejected_hints with a reason. Do not retype accepted "
                 "hints as edges; use edges only for relationships no hint covers, each backed by "
                 "evidence handles sourced from its source file. Select file roles and priorities "
@@ -1733,6 +2094,7 @@ class DeepAgentsRuntime:
                 "records role provenance and canonicalizes edge locations from cited evidence."
             ),
             response_format=RepositoryGraphAgentOutput,
+            skill="repository-graph",
             tool_budget=profile.specialist_tool_calls,
             budget_label=f"{label}:synthesis",
         )
@@ -1743,24 +2105,19 @@ class DeepAgentsRuntime:
 
         root = Path(__file__).resolve().parents[1] / "skills"
         return {
-            f"/skills/{path.parent.name}/SKILL.md": create_file_data(
-                path.read_text(encoding="utf-8")
+            f"/skills/{agent}/{skill}/SKILL.md": create_file_data(
+                (root / skill / "SKILL.md").read_text(encoding="utf-8")
             )
-            for path in sorted(root.glob("*/SKILL.md"))
+            for agent, skill in AGENT_SKILLS.items()
         }
-
-    @staticmethod
-    def _write_cache(path: Path, value: Any) -> None:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        temporary = path.with_suffix(".tmp")
-        temporary.write_text(value.model_dump_json(), encoding="utf-8")
-        temporary.replace(path)
 
     def _stage_cache_path(self, kind: str, material: dict[str, Any]) -> Path:
         digest = hashlib.sha256(
             json.dumps(
                 {
-                    "schema_version": 1,
+                    # Raise this when prompts, tools or validation change: a saved answer to an
+                    # older question must not be reused.
+                    "schema_version": 5,
                     "kind": kind,
                     "models": [self.model, self.code_model, self.review_model],
                     **self._cache_identity(),
@@ -1785,38 +2142,47 @@ class DeepAgentsRuntime:
         present: Any,
         repair_instruction: str,
         cache_path: Path,
+        prepare: Callable[[], None],
         salvage: Any = None,
     ) -> Any:
         """Run a typed synthesis, repair it once against contract errors, and cache the result.
+
+        `prepare` runs the specialists and adds their reviews to `packet`. It is skipped only when
+        a usable saved result exists.
 
         If the repaired output is still invalid, `salvage` (when given) fails closed per item:
         it removes only the invalid claims, records why in coverage warnings, and the result must
         then pass the contract. A cached output is reused only if it still passes the contract.
         """
-        if cache_path.exists():
-            cached = schema.model_validate_json(cache_path.read_text(encoding="utf-8"))
-            if not contract_errors(cached):
-                emit("cache_hit", stage)
-                return cached
+        cached = read_cache(cache_path, schema.model_validate_json)
+        if cached is not None and not contract_errors(cached):
+            emit("cache_hit", stage)
+            return cached
+        prepare()
         payload = packet
         errors: list[str] = []
         for attempt in (1, 2):
-            result = self._invoke_stage(
-                agent_factory(),
-                {
-                    "messages": [{"role": "user", "content": json.dumps(payload)}],
-                    "files": self._skill_files(),
-                },
-                stage if attempt == 1 else f"{stage}:contract-repair",
-            )
-            structured = result.get("structured_response")
-            output = finalize(
-                structured if isinstance(structured, schema) else schema.model_validate(structured)
-            )
+            try:
+                structured, _ = self._invoke_typed(
+                    agent_factory,
+                    {
+                        "messages": [{"role": "user", "content": json.dumps(payload)}],
+                        "files": self._skill_files(),
+                    },
+                    stage if attempt == 1 else f"{stage}:contract-repair",
+                    schema,
+                )
+            except ContractRepairFailed as exc:
+                if attempt == 1 or salvage is None:
+                    raise
+                # For example, the request with the invalid answer in it is too long to send.
+                emit("contract_errors", stage, f"no repair: {exc}")
+                break
+            output = finalize(structured)
             errors = contract_errors(output)
             if not errors:
                 emit("repaired" if attempt == 2 else "validated", stage)
-                self._write_cache(cache_path, output)
+                write_cache(cache_path, output.model_dump_json())
                 return output
             emit("contract_errors", stage, f"{len(errors)} errors; first: {errors[0]}")
             payload = {
@@ -1834,7 +2200,7 @@ class DeepAgentsRuntime:
                     if warning not in output.coverage_warnings
                 ]
                 emit("salvaged", stage, "; ".join(added))
-                self._write_cache(cache_path, salvaged)
+                write_cache(cache_path, salvaged.model_dump_json())
                 return salvaged
             errors = contract_errors(salvaged)
         raise ContractRepairFailed(f"{stage} failed contract repair: {'; '.join(errors)}")
@@ -1915,14 +2281,22 @@ class DeepAgentsRuntime:
             }
             for lead in scoped[: budget * 2]
         ]
+        # What other partitions report changes nothing here. In the request, it would change the
+        # key of the saved answer, so one repaired partition would repeat the work of all others.
+        warnings = [
+            text
+            for text in graph.snapshot.warnings
+            if focus is None
+            or not text.startswith(("[", "Deep Agents "))
+            or text.startswith(f"[{focus.partition_id}]")
+        ]
         owasp = self._owasp_api_risks(toolbox)
         packet: dict[str, Any] = {
-            "repository_snapshot": graph.snapshot.model_dump(mode="json", exclude={"created_at"}),
-            "repository_statistics": {
-                "assets": len(graph.assets),
-                "edges": len(graph.edges),
-                "unresolved_references": len(graph.unresolved),
+            "repository_snapshot": {
+                **graph.snapshot.model_dump(mode="json", exclude={"created_at", "partial"}),
+                "warnings": warnings,
             },
+            "repository_statistics": {"assets": len(graph.assets)},
             "partition": (
                 {
                     "partition_id": focus.partition_id,
@@ -1931,14 +2305,15 @@ class DeepAgentsRuntime:
                     "scope_rule": (
                         "Only assets in asset_catalog belong to this partition. primary_asset_id "
                         "must be one of them; other partitions cover the rest of the repository. "
-                        "Read-only lookups may follow cross-component context."
+                        "Read-only lookups may follow cross-component context. "
+                        f"{PRIMARY_ASSET_RULE}"
                     ),
                 }
                 if focus
                 else None
             ),
             "knowledge_snapshot_id": str(vulnerability_graph.kb_snapshot_id),
-            "deterministic_leads": toolbox.present(compact_leads),
+            "deterministic_leads": _fitting(toolbox.present(compact_leads), MAX_LEADS_CHARS),
             "max_final_candidates": budget,
             "owasp_api_top10": owasp,
             "knowledge_id_guidance": (
@@ -1992,7 +2367,12 @@ class DeepAgentsRuntime:
                 "Generate diverse potential CWE, configuration, dependency, and trust-boundary "
                 "hypotheses. Search beyond deterministic leads, work through every "
                 "owasp_api_top10 category that applies to this partition, and never confirm a "
-                "vulnerability.",
+                "vulnerability. For each file with request handlers, go handler by handler: who "
+                "may call it, whose object it touches, which fields it returns, which fields it "
+                "writes, and what it costs. Propose separate hypotheses for separate handlers. If "
+                "code calls a language model or serves tools to one, also check prompt injection "
+                "and tools that act with the service's identity instead of the user's. "
+                f"{PRIMARY_ASSET_RULE}",
             ),
             (
                 "candidate-review",
@@ -2004,7 +2384,9 @@ class DeepAgentsRuntime:
             ),
         )
         specialist_names = tuple(name for name, _, _ in specialist_specs)
-        if not cache_path.exists():
+        shared_packet = dict(packet)
+
+        def run_specialists() -> None:
             reviews: list[ModuleOneSpecialistReview] = []
             for name, model, prompt in specialist_specs:
                 reviews.append(
@@ -2014,7 +2396,7 @@ class DeepAgentsRuntime:
                         tools=discovery_tools,
                         system_prompt=prompt,
                         response_format=ModuleOneSpecialistReview,
-                        packet=packet,
+                        packet=shared_packet,
                         prior_reviews=reviews,
                         tool_budget=profile.specialist_tool_calls,
                         stage=label,
@@ -2023,7 +2405,7 @@ class DeepAgentsRuntime:
             packet["executed_specialist_reviews"] = [
                 review.model_dump(mode="json") for review in reviews
             ]
-            specialist_names = tuple(review.specialist for review in reviews)
+
         packet["output_identifier_instruction"] = HANDLE_OUTPUT_RULE
 
         def finalize(output: ModuleOneAgentOutput) -> ModuleOneAgentOutput:
@@ -2166,6 +2548,7 @@ class DeepAgentsRuntime:
                 "an error."
             ),
             cache_path=cache_path,
+            prepare=run_specialists,
             salvage=salvage,
         )
 
@@ -2251,7 +2634,9 @@ class DeepAgentsRuntime:
             ),
         )
         specialist_names = tuple(name for name, _, _ in specialist_specs)
-        if not cache_path.exists():
+        shared_packet = dict(packet)
+
+        def run_specialists() -> None:
             reviews: list[RepositoryGraphSpecialistReview] = []
             for name, model, prompt in specialist_specs:
                 reviews.append(
@@ -2261,7 +2646,7 @@ class DeepAgentsRuntime:
                         tools=scan_tools,
                         system_prompt=prompt,
                         response_format=RepositoryGraphSpecialistReview,
-                        packet=packet,
+                        packet=shared_packet,
                         prior_reviews=reviews,
                         tool_budget=profile.specialist_tool_calls,
                         stage=label,
@@ -2270,8 +2655,11 @@ class DeepAgentsRuntime:
             packet["executed_specialist_reviews"] = [
                 review.model_dump(mode="json") for review in reviews
             ]
-            specialist_names = tuple(review.specialist for review in reviews)
-        packet["parser_edge_hints"] = hints
+
+        packet["parser_edge_hints"] = toolbox.hint_packet()
+        if len(json.dumps(packet)) > MAX_PACKET_CHARS - REVIEWS_CHARS:
+            # The handles matter most: a hint nobody judges is left out of the graph.
+            packet["parser_edge_hints"] = toolbox.hint_packet(with_evidence=False)
         packet["output_identifier_instruction"] = HANDLE_OUTPUT_RULE
         hint_ids = {toolbox.hint_handles[row["hint_ref"]] for row in hints}
         scope = focus.partition_id if focus else "the repository"
@@ -2415,6 +2803,7 @@ class DeepAgentsRuntime:
                 "unknowns into edges."
             ),
             cache_path=cache_path,
+            prepare=run_specialists,
             salvage=salvage,
         )
 
@@ -2426,41 +2815,66 @@ class DeepAgentsRuntime:
         profile: ScanProfile | None = None,
     ) -> SecurityReviewProposal:
         profile = profile or self.profile
+        # Scan-wide warnings are the same for every candidate and say nothing about this one. In
+        # the key, a warning from any partition would discard every finished review.
+        candidate_facts = candidate.model_dump(
+            mode="json", exclude={"coverage_warnings", "knowledge_context"}
+        )
+        from sentinel.module1 import _context
+        from sentinel.module2 import (
+            InvalidAgentProposal,
+            unconfirmed,
+            validate_security_review,
+        )
+
+        primary = next(item for item in graph.assets if item.asset_id == candidate.asset_id)
+        nearby = {candidate.asset_id, *(node.asset_id for node in candidate.related_nodes)}
+        nearby |= {item.asset_id for item in _context(graph, primary, depth=2, limit=60)}
         cache_path = self._stage_cache_path(
             "module2-review",
             {
-                "schema_version": 4,
-                "candidate": candidate.model_dump(mode="json"),
-                "graph_digest": graph.digest,
+                "schema_version": 7,
+                "candidate": candidate_facts,
+                "snapshot": str(graph.snapshot.snapshot_id),
+                # Only the links around this candidate: with the whole graph in the key, one
+                # repaired partition would discard every review that was already paid for.
+                "links": sorted(
+                    (edge.source_asset_id, edge.edge_type.value, edge.target_asset_id)
+                    for edge in graph.edges
+                    if edge.source_asset_id in nearby or edge.target_asset_id in nearby
+                ),
                 "profile": profile.review_identity(),
             },
         )
-        if cache_path.exists():
+
+        def saved(text: str) -> tuple[SecurityReviewProposal, list[EvidenceRef]]:
+            value = json.loads(text)
+            proposal = SecurityReviewProposal.model_validate(value["proposal"])
+            spans = [EvidenceRef.model_validate(item) for item in value["span_evidence"]]
+            # It may rest on something that this graph does not have.
+            validate_security_review(
+                proposal, candidate, graph, {item.evidence_id: item for item in spans}
+            )
+            return proposal, spans
+
+        if (cached := read_cache(cache_path, saved)) is not None:
             emit(
                 "cache_hit",
                 f"module2-candidate-review:{candidate.vulnerability_id}:{candidate.node}",
             )
-            cached = json.loads(cache_path.read_text(encoding="utf-8"))
-            self._remember_evidence(
-                EvidenceRef.model_validate(item) for item in cached["span_evidence"]
-            )
-            return SecurityReviewProposal.model_validate(cached["proposal"])
+            self._remember_evidence(cached[1])
+            return cached[0]
         # Smaller reads keep each agent's accumulated context, and so its cost, bounded.
         toolbox = EvidenceToolbox(
             graph, self.vulnerability_graph, mint_span_evidence=True, max_span_lines=120
         )
-        presented = toolbox.present(candidate.model_dump(mode="json"))
+        presented = toolbox.present(candidate_facts)
         presented["candidate_id"] = CANDIDATE_HANDLE
         # Only the candidate's graph neighborhood is listed: the whole-repository catalog made up
         # most of every review's input. Tools still resolve any path or handle in the snapshot.
-        from sentinel.module1 import _context
-
-        primary = toolbox.assets[candidate.asset_id]
-        nearby = {candidate.asset_id, *(node.asset_id for node in candidate.related_nodes)}
-        nearby |= {item.asset_id for item in _context(graph, primary, depth=2, limit=60)}
         packet = {
             "candidate": presented,
-            "weakness_documentation": toolbox.knowledge_neighborhood(candidate.vulnerability_id),
+            "weakness_documentation": toolbox.weakness_documentation(candidate.vulnerability_id),
             "asset_catalog": toolbox.asset_catalog(nearby),
             "asset_catalog_scope": (
                 "The candidate's file and its graph neighborhood. Use graph_neighbors and "
@@ -2468,7 +2882,7 @@ class DeepAgentsRuntime:
             ),
             "instruction": (
                 "Review this candidate only. Delegate to the named specialists, passing them the "
-                "relevant A######, E######, and S###### handles, read targeted evidence, and return the typed "
+                "relevant A######, E######, and S###### handles, have them read targeted evidence, and return the typed "
                 f"verdict. Set candidate_id to {CANDIDATE_HANDLE!r}, primary_asset_id to "
                 f"{presented['asset_id']!r}, and vulnerability_id to "
                 f"{candidate.vulnerability_id!r}. A refuted status needs contradictory evidence "
@@ -2476,12 +2890,6 @@ class DeepAgentsRuntime:
                 f"{REVIEW_HANDLE_RULE}"
             ),
         }
-        from sentinel.module2 import (
-            InvalidAgentProposal,
-            unconfirmed,
-            validate_security_review,
-        )
-
         payload = packet
         stage = "module2-candidate-review"
         executed: tuple[str, ...] = ()
@@ -2495,8 +2903,8 @@ class DeepAgentsRuntime:
         where = f"{candidate.vulnerability_id}:{candidate.node}"
         while True:
             try:
-                result = self._invoke_stage(
-                    self._agent(
+                proposal, result = self._invoke_typed(
+                    lambda: self._agent(
                         toolbox=toolbox,
                         response_format=SecurityReviewProposal,
                         planning=False,
@@ -2507,12 +2915,7 @@ class DeepAgentsRuntime:
                         "files": self._skill_files(),
                     },
                     stage,
-                )
-                structured = result.get("structured_response")
-                proposal = (
-                    structured
-                    if isinstance(structured, SecurityReviewProposal)
-                    else SecurityReviewProposal.model_validate(structured)
+                    SecurityReviewProposal,
                 )
             except Exception as exc:
                 if accepted is None:
@@ -2595,9 +2998,10 @@ class DeepAgentsRuntime:
             }
         if proposal.status.value in {"confirmed", "strongly_supported", "refuted"}:
             try:
-                proposal, second = self._independent_review(
+                proposal, second, finished = self._independent_review(
                     proposal, cited, candidate, graph, profile
                 )
+                complete = complete and finished
                 cited = self._cited_spans(proposal, {**cited, **second})
             except Exception as exc:
                 complete = False
@@ -2614,25 +3018,26 @@ class DeepAgentsRuntime:
             return proposal  # not cached; Module II fails it closed
         if not complete:
             return proposal
-        cache_path.parent.mkdir(parents=True, exist_ok=True)
-        temporary = cache_path.with_suffix(".tmp")
-        temporary.write_text(
+        write_cache(
+            cache_path,
             json.dumps(
                 {
                     "proposal": proposal.model_dump(mode="json"),
                     "span_evidence": [item.model_dump(mode="json") for item in cited.values()],
                 }
             ),
-            encoding="utf-8",
         )
-        temporary.replace(cache_path)
         return proposal
 
     @staticmethod
     def _cited_spans(
         proposal: SecurityReviewProposal, spans: dict[str, EvidenceRef]
     ) -> dict[str, EvidenceRef]:
-        references = (*proposal.supporting_evidence_refs, *proposal.contradictory_evidence_refs)
+        references = (
+            *proposal.supporting_evidence_refs,
+            *proposal.contradictory_evidence_refs,
+            *(ref for node in proposal.related_nodes for ref in node.evidence_refs),
+        )
         return {reference: spans[reference] for reference in references if reference in spans}
 
     def _independent_review(
@@ -2642,12 +3047,13 @@ class DeepAgentsRuntime:
         candidate: PotentialVulnerabilityRow,
         graph: RepositoryAssetGraph,
         profile: ScanProfile,
-    ) -> tuple[SecurityReviewProposal, dict[str, EvidenceRef]]:
+    ) -> tuple[SecurityReviewProposal, dict[str, EvidenceRef], bool]:
         """Check a decided verdict with a reviewer that is not told what the verdict was.
 
         It gets the hypothesis and the places to look, and its own toolbox, so only lines it
-        opened itself count. The orchestrator, not a model, compares the two answers."""
-        from sentinel.module2 import reconcile_reviews
+        opened itself count. The orchestrator, not a model, compares the two answers. The last
+        value is False when a step failed, so the next scan should ask again."""
+        from sentinel.module2 import independent_verdict, reconcile_reviews
 
         toolbox = EvidenceToolbox(
             graph, self.vulnerability_graph, mint_span_evidence=True, max_span_lines=120
@@ -2658,25 +3064,31 @@ class DeepAgentsRuntime:
             "vulnerability_name": candidate.vulnerability_name,
             "primary_file": candidate.node,
             "preconditions": candidate.untested_preconditions,
-            "weakness_documentation": toolbox.knowledge_neighborhood(candidate.vulnerability_id),
+            "weakness_documentation": toolbox.weakness_documentation(candidate.vulnerability_id),
             # Unlabeled and sorted, so neither the list nor its order hints at a verdict.
             "places_to_start": sorted(
                 {f"{item.source_path}:{item.start_line}-{item.end_line}" for item in cited.values()}
             ),
             "instruction": (
                 "This hypothesis is unproven, and true and false are equally useful answers. "
-                "List the code-level conditions it needs. Open the source yourself and look as "
-                "hard for a control that stops it as for lines that show it. Give each condition "
-                "one result with the S###### handles that show it. Then set verdict: 'supported' "
-                "if every condition is shown, 'refuted' if source lines show an effective "
-                "control, otherwise 'not_shown'."
+                "List the code-level conditions it needs. preconditions mixes those with facts "
+                "about deployment: put only what source code can show in conditions, and put "
+                "reachability, deployment and outer controls in summary. Open the source yourself "
+                "and look as hard for a control that stops it as for lines that show it. Give each "
+                "condition one result with the S###### handles that show it. Then set verdict: "
+                "'supported' if every condition is shown, with at least one cited span of 60 lines "
+                "or fewer in primary_file; 'refuted' if source lines show an effective control or "
+                "that a needed condition is false, with that condition marked 'contradicted'; "
+                "otherwise 'not_shown'."
             ),
         }
-        result = self._invoke_stage(
-            self._typed_agent(
+
+        def make_agent() -> Any:
+            return self._typed_agent(
                 model=self.review_client,
                 tools=self._tools(
                     [
+                        toolbox.search_source,
                         toolbox.graph_neighbors,
                         toolbox.read_source_span,
                         toolbox.read_evidence,
@@ -2686,39 +3098,81 @@ class DeepAgentsRuntime:
                 ),
                 system_prompt=(
                     "You are the independent evidence reviewer. Do not issue a final finding. "
-                    f"{PROSE_RULE} {VERDICT_RUBRIC} In your response, 'supported' means the "
+                    f"{PROSE_RULE} {VERDICT_RUBRIC}{CITE_RULE} In your response, 'supported' means the "
                     "strongly_supported level, 'not_shown' the inconclusive level, and summary "
                     f"takes the place of analyst_summary. {REVIEW_HANDLE_RULE}"
                 ),
                 response_format=IndependentReview,
+                skill="independent-review",
                 tool_budget=profile.subagent_tool_calls,
                 budget_label="module2:evidence-review",
                 content_limit=profile.review_context_chars,
-            ),
-            {
-                "messages": [{"role": "user", "content": json.dumps(packet)}],
-                "files": self._skill_files(),
-            },
-            "module2-independent-review",
-        )
-        structured = result.get("structured_response")
-        review = (
-            structured
-            if isinstance(structured, IndependentReview)
-            else IndependentReview.model_validate(structured)
-        )
-        review = review.model_copy(
-            update={
-                "conditions": tuple(
-                    item.model_copy(
-                        update={
-                            "evidence_refs": toolbox.resolve_evidence_references(item.evidence_refs)
-                        }
-                    )
-                    for item in review.conditions
-                )
+            )
+
+        def ask(content: dict[str, Any], stage: str) -> IndependentReview:
+            review, _ = self._invoke_typed(
+                make_agent,
+                {
+                    "messages": [{"role": "user", "content": json.dumps(content)}],
+                    "files": self._skill_files(),
+                },
+                stage,
+                IndependentReview,
+            )
+            return review.model_copy(
+                update={
+                    "summary": toolbox.readable(review.summary),
+                    "conditions": tuple(
+                        item.model_copy(
+                            update={
+                                "condition": toolbox.readable(item.condition),
+                                "evidence_refs": toolbox.resolve_evidence_references(
+                                    item.evidence_refs
+                                ),
+                            }
+                        )
+                        for item in review.conditions
+                    ),
+                }
+            )
+
+        review = ask(packet, "module2-independent-review")
+        shown = independent_verdict(review, candidate, toolbox.span_evidence)
+        finished = True
+        if shown != review.verdict:
+            # It reached a verdict its own checks do not establish. One chance to complete the
+            # checks or change the verdict; it still does not learn what the first review said.
+            emit(
+                "contract_errors",
+                f"module2-independent-review:{candidate.vulnerability_id}:{candidate.node}",
+                f"claimed {review.verdict}, but its checks establish {shown}",
+            )
+            correction = {
+                **packet,
+                "your_previous_review": toolbox.present(review.model_dump(mode="json")),
+                "problem": (
+                    f"You answered {review.verdict!r}, but your conditions establish only "
+                    f"{shown!r}. 'supported' needs every condition 'shown', each with a handle "
+                    "you read, and one cited span of 60 lines or fewer in primary_file. "
+                    "'refuted' needs a 'contradicted' condition with a handle you read."
+                ),
+                "instruction": (
+                    "Correct your review: read what is missing, move deployment facts from "
+                    "conditions to summary, or change the verdict to what the source shows. "
+                    "Your earlier handles remain valid. "
+                    f"{packet['instruction']}"
+                ),
             }
-        )
+            try:
+                review = ask(correction, "module2-independent-review:repair")
+            except Exception as exc:
+                # The first answer still counts, as far as its own checks establish it.
+                finished = False
+                emit(
+                    "review_round_failed",
+                    f"module2-independent-review:{candidate.vulnerability_id}:{candidate.node}",
+                    redact_secrets(str(exc), limit=300),
+                )
         reconciled = reconcile_reviews(proposal, review, candidate, toolbox.span_evidence)
         if reconciled.status is not proposal.status:
             emit(
@@ -2727,7 +3181,7 @@ class DeepAgentsRuntime:
                 f"{proposal.status.value} -> {reconciled.status.value}; independent review: "
                 f"{reconciled.independent_verdict}",
             )
-        return reconciled, toolbox.span_evidence
+        return reconciled, toolbox.span_evidence, finished
 
     def _remember_evidence(self, records: Any) -> None:
         """Keep span evidence cited by reviews so Module II can validate and publish it."""
@@ -2767,40 +3221,50 @@ class DeepAgentsRuntime:
         cache_path = self._stage_cache_path(
             "module3-plan",
             {
-                "schema_version": 1,
+                "schema_version": 2,
                 "findings": [finding.model_dump(mode="json") for finding in findings],
                 "graph_digest": graph.digest,
                 "profile": profile.review_identity(),
             },
         )
-        if cache_path.exists():
+        cached = read_cache(cache_path, PlanningProposal.model_validate_json)
+        if cached is not None:
             emit("cache_hit", "module3-planning")
-            return PlanningProposal.model_validate_json(cache_path.read_text(encoding="utf-8"))
-        result = self._invoke_stage(
-            self._agent(
-                toolbox=toolbox,
-                response_format=PlanningProposal,
-                planning=True,
-                profile=profile,
-            ),
-            {
-                "messages": [{"role": "user", "content": json.dumps(packet)}],
-                "files": self._skill_files(),
-            },
-            "module3-planning",
-        )
-        structured = result.get("structured_response")
-        planning = (
-            structured
-            if isinstance(structured, PlanningProposal)
-            else PlanningProposal.model_validate(structured)
-        )
-        planning = self._canonicalize_planning(planning, toolbox)
+            return cached
         from sentinel.module3 import validate_planning_proposal
 
-        try:
-            validate_planning_proposal(planning, findings, graph)
-        except ValueError:
-            return planning  # not cached; Module III raises on it as before
-        self._write_cache(cache_path, planning)
-        return planning
+        payload: dict[str, Any] = packet
+        for stage in ("module3-planning", "module3-planning:contract-repair"):
+            planning, _ = self._invoke_typed(
+                lambda: self._agent(
+                    toolbox=toolbox,
+                    response_format=PlanningProposal,
+                    planning=True,
+                    profile=profile,
+                ),
+                {
+                    "messages": [{"role": "user", "content": json.dumps(payload)}],
+                    "files": self._skill_files(),
+                },
+                stage,
+                PlanningProposal,
+            )
+            planning = self._canonicalize_planning(planning, toolbox)
+            try:
+                validate_planning_proposal(planning, findings, graph)
+            except ValueError as exc:
+                emit("contract_errors", stage, str(exc))
+                payload = {
+                    **packet,
+                    "previous_plan": toolbox.present(planning.model_dump(mode="json")),
+                    "contract_validation_error": str(exc),
+                    "instruction": (
+                        "Your previous plan was rejected for the reason in "
+                        "contract_validation_error. Correct every reference of that kind and "
+                        f"return the whole plan. {packet['instruction']}"
+                    ),
+                }
+                continue
+            write_cache(cache_path, planning.model_dump_json())
+            return planning
+        return planning  # still invalid and not cached; Module III refuses it

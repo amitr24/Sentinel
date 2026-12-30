@@ -106,6 +106,8 @@ def _tools_bound_to_model(agent, monkeypatch) -> set[str]:
         ("openai:gpt-5.6-luna", "low", "low"),
         ("moonshot:kimi-k3", "auto", None),
         ("moonshot:kimi-k3", "medium", "medium"),
+        ("openrouter:openai/gpt-5.6-luna", "auto", "none"),
+        ("openrouter:other/model", "auto", None),
     ],
 )
 def test_reasoning_effort_is_explicit(model_id, effort, expected, monkeypatch):
@@ -117,6 +119,7 @@ def test_reasoning_effort_is_explicit(model_id, effort, expected, monkeypatch):
 
     monkeypatch.setenv("OPENAI_API_KEY", "test-only")
     monkeypatch.setenv("MOONSHOT_API_KEY", "test-only")
+    monkeypatch.setenv("OPENROUTER_API_KEY", "test-only")
     monkeypatch.setattr("langchain.chat_models.init_chat_model", fake_init_chat_model)
     runtime = object.__new__(DeepAgentsRuntime)
     runtime.max_provider_retries = 1
@@ -127,22 +130,33 @@ def test_reasoning_effort_is_explicit(model_id, effort, expected, monkeypatch):
     assert runtime._cache_identity() == ({} if effort == "auto" else {"reasoning_effort": effort})
 
 
-def test_openai_compatible_provider_is_routed_and_stays_tool_locked(sample_graph, monkeypatch):
+@pytest.mark.parametrize(
+    ("spec", "url"),
+    [
+        ("moonshot:kimi-k3", "https://api.moonshot.ai/v1"),
+        ("openrouter:openai/gpt-5.6-luna", "https://openrouter.ai/api/v1"),
+    ],
+)
+def test_openai_compatible_provider_is_routed_and_stays_tool_locked(
+    sample_graph, monkeypatch, spec, url
+):
     from deepagents import create_deep_agent
     from langchain_openai import ChatOpenAI
 
     from sentinel.agents.runtime import FILESYSTEM_TOOLS
 
-    monkeypatch.setenv("MOONSHOT_API_KEY", "test-only-not-a-real-secret")
-    monkeypatch.delenv("MOONSHOT_BASE_URL", raising=False)
-    runtime = DeepAgentsRuntime("moonshot:kimi-k3")
+    provider, name = spec.split(":", 1)
+    monkeypatch.setenv(f"{provider.upper()}_API_KEY", "test-only-not-a-real-secret")
+    monkeypatch.delenv(f"{provider.upper()}_BASE_URL", raising=False)
+    runtime = DeepAgentsRuntime(spec)
     client = runtime.supervisor_client
-    assert client.model_name == "kimi-k3"
-    assert str(client.openai_api_base) == "https://api.moonshot.ai/v1"
-    # The client reports itself as openai:kimi-k3; that key must carry the locked profile too.
-    assert runtime._resolved_profile_key(client) == "openai:kimi-k3"
+    assert client.model_name == name
+    assert str(client.openai_api_base) == url
+    # The client reports itself as an openai model; that key must carry the locked profile too.
+    assert runtime._resolved_profile_key(client) == f"openai:{name}"
     toolbox = EvidenceToolbox(sample_graph)
     typed = runtime._typed_agent(
+        skill="module1",
         model=client,
         tools=runtime._tools([toolbox.read_evidence]),
         system_prompt="x",
@@ -258,8 +272,23 @@ def test_asset_catalog_lists_every_asset_with_its_evidence_handles(sample_graph)
     toolbox = EvidenceToolbox(sample_graph)
     catalog = toolbox.asset_catalog()
     assert len(catalog) == len(sample_graph.assets)
-    cited = {ref for entry in catalog.values() for ref in entry["evidence_refs"]}
+    cited = set()
+    for entry in catalog.values():
+        for shown in entry["evidence_refs"]:
+            first, _, last = shown.partition("-")
+            for number in range(int(first[1:]), int((last or first)[1:]) + 1):
+                cited.add(f"E{number:06d}")
     assert cited == set(toolbox.evidence_handles)
+    resolve = toolbox.resolve_evidence_references
+    assert resolve(("E000001-E000003",)) == resolve(("E000001", "E000002", "E000003"))
+    for unknown in ("E000001-E999999", "E000003-E000001", "E000001-S000002"):
+        assert resolve((unknown,)) == (unknown,)
+    assert EvidenceToolbox._ranges(["E000001", "E000002", "E000004"]) == [
+        *("E000001", "E000002", "E000004")
+    ]
+    assert EvidenceToolbox._ranges(["E000009", "E000010", "E000011", "S000012"]) == [
+        *("E000009-E000011", "S000012")
+    ]
 
 
 def test_security_review_is_canonicalized_and_provenance_is_observed(sample_graph):

@@ -2,6 +2,9 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
+import shutil
+import tempfile
 from datetime import UTC, datetime
 from pathlib import Path
 from uuid import UUID
@@ -95,7 +98,8 @@ class TextPatch(BaseModel):
 class WriteGateway:
     """Independent source-write gate. Disabled unless explicitly configured."""
 
-    def __init__(self, *, enabled: bool = False) -> None:
+    def __init__(self, ledger: ApprovalLedger | None = None, *, enabled: bool = False) -> None:
+        self.ledger = ledger
         self.enabled = enabled
 
     def authorize(
@@ -117,6 +121,12 @@ class WriteGateway:
             raise ApprovalError("proposal is not accepted for execution")
         if event.proposal_id != proposal.proposal_id or event.proposal_version != proposal.version:
             raise ApprovalError("approval does not bind this proposal version")
+        # An acceptance alone is not enough: the approver may have changed their mind since.
+        if (
+            self.ledger is None
+            or self.ledger.latest(proposal.proposal_id, proposal.version) != event
+        ):
+            raise ApprovalError("approval is not the latest recorded decision")
         if event.proposal_sha256 != proposal_digest(proposal):
             raise ApprovalError("proposal content changed after approval")
         scope = event.scope
@@ -150,17 +160,27 @@ class WriteGateway:
             path=patch.path,
         )
         resolved_root = root.resolve()
-        target = (resolved_root / patch.path).resolve()
-        try:
-            target.relative_to(resolved_root)
-        except ValueError as exc:
-            raise ApprovalError("patch path escapes repository root") from exc
-        if target.is_symlink() or not target.is_file():
-            raise ApprovalError("patch target must be an existing non-symlink file")
+        target = resolved_root / patch.path
+        if ".." in target.parts or not target.is_relative_to(resolved_root):
+            raise ApprovalError("patch path escapes repository root")
+        # Check every step before resolving: a link inside the repository would otherwise move the
+        # write to a file the approver never saw.
+        step = target
+        while step != resolved_root:
+            if step.is_symlink() or step.is_junction():
+                raise ApprovalError("patch path goes through a link")
+            step = step.parent
+        if not target.is_file():
+            raise ApprovalError("patch target must be an existing file")
         current = target.read_bytes()
         if hashlib.sha256(current).hexdigest() != patch.expected_sha256:
             raise ApprovalError("patch target drifted")
-        temporary = target.with_name(f".{target.name}.sentinel.tmp")
-        temporary.write_text(patch.replacement_text, encoding="utf-8", newline="")
-        temporary.replace(target)
+        descriptor, name = tempfile.mkstemp(dir=target.parent, prefix=f".{target.name}.")
+        try:
+            with os.fdopen(descriptor, "w", encoding="utf-8", newline="") as handle:
+                handle.write(patch.replacement_text)
+            shutil.copymode(target, name)
+            Path(name).replace(target)
+        finally:
+            Path(name).unlink(missing_ok=True)
         return hashlib.sha256(target.read_bytes()).hexdigest()

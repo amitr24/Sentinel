@@ -228,6 +228,23 @@ def _knowledge_context(vulnerability_id: str, index: KnowledgeGraphIndex | None)
     }
 
 
+def _combine(
+    first: PotentialVulnerabilityRow, second: PotentialVulnerabilityRow
+) -> PotentialVulnerabilityRow:
+    """Two rules, one file and weakness: the stronger lead with everything both observed."""
+
+    def both(name: str) -> tuple[str, ...]:
+        return tuple(dict.fromkeys((*getattr(first, name), *getattr(second, name))))
+
+    names = (
+        "observed_evidence_refs",
+        "untested_preconditions",
+        "rule_ids",
+        "coverage_warnings",
+    )
+    return first.model_copy(update={name: both(name) for name in names})
+
+
 class ModuleOne:
     def run(
         self,
@@ -306,7 +323,20 @@ class ModuleOne:
                     )
                 )
         rows.sort(key=lambda row: (-row.investigation_priority, row.node, row.vulnerability_id))
-        return tuple(rows[:max_candidates])
+        # One lead per file and weakness: rules that agree become one row with both sets of evidence.
+        by_place: dict[tuple[str, str], PotentialVulnerabilityRow] = {}
+        for row in rows:
+            key = (row.asset_id, row.vulnerability_id)
+            by_place[key] = _combine(by_place[key], row) if key in by_place else row
+        dropped = len(by_place) - max_candidates
+        if dropped > 0:
+            emit(
+                "leads_dropped",
+                "module1",
+                f"{dropped} lower-priority rule-based leads exceeded the "
+                f"{max_candidates}-candidate budget and were not kept",
+            )
+        return tuple(by_place.values())[:max_candidates]
 
 
 class InvalidModuleOneAgentOutput(ValueError):
@@ -387,6 +417,21 @@ class AgenticModuleOne:
                 )
             )
             output = self.merge(outputs, tuple(item.partition_id for item in partitions))
+            # A lead that no agent looked at must say so too.
+            leads = tuple(
+                lead.model_copy(
+                    update={
+                        "coverage_warnings": tuple(
+                            dict.fromkeys((*lead.coverage_warnings, *output.coverage_warnings))
+                        )
+                    }
+                )
+                for lead in leads
+            )
+            if not any(item.specialist_reviews for item in outputs):
+                # Every partition failed closed, each with its own event: only rule leads remain.
+                self.coverage_checklist = output.coverage_checklist
+                return self._within_budget(list(leads), set(), max_candidates, 0)
         ranked = sorted(output.candidates, key=lambda item: -item.investigation_priority)
         if len(ranked) > max_candidates:
             # Budget policy: the remainder is queued, never treated as reviewed or safe.
@@ -399,6 +444,7 @@ class AgenticModuleOne:
                     )
                 }
             )
+        cut = max(0, len(ranked) - max_candidates)
         output = output.model_copy(update={"candidates": tuple(ranked[:max_candidates])})
         self.coverage_checklist = output.coverage_checklist
         agent_rows = self._materialize(
@@ -409,10 +455,12 @@ class AgenticModuleOne:
             vulnerability_graph,
             max_candidates=max_candidates,
         )
-        merged = {(row.asset_id, row.vulnerability_id): row for row in leads}
+        by_place = {(lead.asset_id, lead.vulnerability_id): lead for lead in leads}
+        rows: list[PotentialVulnerabilityRow] = []
         for row in agent_rows:
-            key = (row.asset_id, row.vulnerability_id)
-            previous = merged.get(key)
+            # Only the first (highest-priority) agent row absorbs the lead. Others are different
+            # hypotheses about the same file, such as another handler, and keep their own rows.
+            previous = by_place.pop((row.asset_id, row.vulnerability_id), None)
             if previous:
                 # Same file and weakness as a rule-based lead: keep the lead's stable ID, the
                 # agent's reviewed hypothesis, priority, and warnings, and both sets of evidence.
@@ -430,42 +478,43 @@ class AgenticModuleOne:
                         ),
                     }
                 )
-            merged[key] = row
+            rows.append(row)
         # Agent-reviewed candidates first, then rule-only leads, each by priority, so the
         # candidate budget drops the least-vetted rows.
-        agent_keys = {(row.asset_id, row.vulnerability_id) for row in agent_rows}
+        agent_keys = {row.candidate_id for row in rows}
         ordered = sorted(
-            merged.values(),
+            (*rows, *by_place.values()),
             key=lambda row: (
-                (row.asset_id, row.vulnerability_id) not in agent_keys,
+                row.candidate_id not in agent_keys,
                 -row.investigation_priority,
                 row.node,
                 row.vulnerability_id,
             ),
         )
-        return self._within_budget(ordered, agent_keys, max_candidates)
+        return self._within_budget(ordered, agent_keys, max_candidates, cut)
 
     @staticmethod
     def _within_budget(
         ordered: list[PotentialVulnerabilityRow],
-        agent_keys: set[tuple[str, str]],
+        agent_keys: set[str],
         max_candidates: int,
+        already_cut: int,
     ) -> tuple[PotentialVulnerabilityRow, ...]:
         """Apply the candidate budget, keeping up to a fifth of it for rule-only leads.
 
         Rules and agents miss different things, so agent candidates alone must not use up the
         whole budget. Whatever is cut is reported: it was not reviewed, and it is not safe."""
-        if len(ordered) <= max_candidates:
+        if len(ordered) <= max_candidates and not already_cut:
             return tuple(ordered)
-        by_agent = [row for row in ordered if (row.asset_id, row.vulnerability_id) in agent_keys]
-        by_rule = [row for row in ordered if (row.asset_id, row.vulnerability_id) not in agent_keys]
+        by_agent = [row for row in ordered if row.candidate_id in agent_keys]
+        by_rule = [row for row in ordered if row.candidate_id not in agent_keys]
         reserved = min(len(by_rule), max_candidates // LEAD_BUDGET_DIVISOR)
         kept_agent = by_agent[: max_candidates - reserved]
         kept_rule = by_rule[: max_candidates - len(kept_agent)]
         emit(
             "leads_dropped",
             "module1",
-            f"{len(by_agent) - len(kept_agent)} agent candidates and "
+            f"{already_cut + len(by_agent) - len(kept_agent)} agent candidates and "
             f"{len(by_rule) - len(kept_rule)} rule-based leads exceeded the "
             f"{max_candidates}-candidate budget and were not reviewed",
         )

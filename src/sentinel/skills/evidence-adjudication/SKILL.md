@@ -46,7 +46,8 @@ results and explain the unresolved condition.
 - `supported`: source lines you opened show every code-level condition, including at least one span
   of 60 lines or fewer in the primary file. Deployment and runtime facts are not code-level
   conditions; mention them in `summary`.
-- `refuted`: source lines you opened show an effective control for this hypothesis. Refuting one
+- `refuted`: source lines you opened show an effective control for this hypothesis, or show that a
+  condition it needs is false. Mark that condition `contradicted`. Refuting one
   route does not refute another route or every weakness of the same CWE family.
 - `not_shown`: anything else, including a condition you could not read. This is an abstention, not a
   safe result.

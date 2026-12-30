@@ -102,15 +102,17 @@ const ReviewCore = (() => {
     throw new Error('This file is not a saved Sentinel run.');
   }
 
+  const searchWords = (query) => query.toLowerCase().split(/\s+/).filter(Boolean);
+
   // Lower-case search text is built once per issue instead of on every key press.
   const buildIndex = (rows, extraText = () => '') => rows.map((row) => ({
     row, text: [row.path, row.cwe, row.name, row.hypothesis, row.verification_status, row.service, extraText(row)].join('\n').toLowerCase(),
   }));
 
-  // A search covers every area. `counts` ignores the result filter, so it can label that filter.
+  // Every word has to appear, in any order. `counts` ignores the result filter, so it can label it.
   function filterIndex(index, { query = '', area = '', result = '', accept = () => true } = {}) {
-    const wanted = query.trim().toLowerCase();
-    const scope = index.filter(({ row, text }) => (wanted ? text.includes(wanted) : !area || row.service === area) && accept(row)).map(({ row }) => row);
+    const words = searchWords(query);
+    const scope = index.filter(({ row, text }) => (!area || row.service === area) && words.every((word) => text.includes(word)) && accept(row)).map(({ row }) => row);
     return { rows: result ? scope.filter((row) => row.verification_status === result) : scope, counts: countBy(scope, (row) => row.verification_status), total: scope.length };
   }
 
@@ -134,6 +136,11 @@ const ReviewCore = (() => {
       const left = [...(mine.get(key) || [])], right = [...(theirs.get(key) || [])], pairs = [];
       for (let i = left.length - 1; i >= 0; i--) {
         const match = right.findIndex((row) => row.hypothesis === left[i].hypothesis);
+        if (match >= 0) pairs.unshift([left.splice(i, 1)[0], right.splice(match, 1)[0]]);
+      }
+      // Reworded descriptions with the same result are not a change.
+      for (let i = left.length - 1; i >= 0; i--) {
+        const match = right.findIndex((row) => row.verification_status === left[i].verification_status);
         if (match >= 0) pairs.unshift([left.splice(i, 1)[0], right.splice(match, 1)[0]]);
       }
       while (left.length && right.length) pairs.push([left.shift(), right.shift()]);
@@ -166,6 +173,16 @@ const ReviewCore = (() => {
     return notes;
   }
 
+  // Which notes from another file can be added here. A note already in this browser is never replaced.
+  function mergeNotes(run, mine, theirs) {
+    const known = new Set(run.rows.map((row) => row.id)), added = {}; let differing = 0;
+    for (const [id, note] of Object.entries(cleanTriage(theirs))) {
+      if (!known.has(id)) continue;
+      if (!mine[id]) added[id] = note; else if (['status', 'note', 'lines'].some((key) => mine[id][key] !== note[key])) differing++;
+    }
+    return { added, differing };
+  }
+
   const TRIAGE_NOTICE = 'Triage is the reviewer\'s own note. It does not change the scan result or approve a fix.';
 
   // The same run and notes always give the same file: there is no export time in it.
@@ -196,5 +213,5 @@ const ReviewCore = (() => {
     return lines.join('\n');
   }
 
-  return { TRIAGE_STATUSES, TRIAGE_NOTICE, NOTE_LIMIT, normalizeRun, parseRun, buildIndex, filterIndex, paginate, compareRuns, parseLines, cleanTriage, exportJson, exportMarkdown, serviceOf };
+  return { TRIAGE_STATUSES, TRIAGE_NOTICE, NOTE_LIMIT, normalizeRun, parseRun, searchWords, mergeNotes, buildIndex, filterIndex, paginate, compareRuns, parseLines, cleanTriage, exportJson, exportMarkdown, serviceOf };
 })();

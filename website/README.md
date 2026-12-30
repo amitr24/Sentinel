@@ -42,13 +42,18 @@ works on this app.
 | High confidence | The source code shows every code-level condition. Not confirmed in a running app. |
 | Needs more evidence | At least one condition could not be verified. A lead, not a finding. |
 | Awaiting review | The detailed review did not finish, so there is no result. |
-| Ruled out | The review found code that prevents the issue. |
+| Ruled out | The review found code that prevents the issue, or that a condition it needs is false. |
+
+None of these is certain. The scan listed 10 of the 18 problems crAPI documents and marked 4 of them high
+confidence. One of the two issues it ruled out covers two documented problems, so that verdict is
+probably wrong. The scan was made by an older version of Sentinel.
 
 - **Evidence:** this saved scan has the number of code references for each issue, not their lines. Data
   built with the current script from a scan that recorded them also lists the exact lines.
 - **Your triage** is your own note. It never changes a result or approves a fix. It is kept in this
   browser, for this scan only, so export it before you clear browser data. To get notes back, choose
-  the export in **Compare runs** and select **Restore**.
+  the export in **Compare runs** and select **Restore**. That adds missing notes and never replaces one
+  you already have; it says how many differ.
 - **Comparing:** issue IDs differ between scans, so issues are matched by file and weakness. An issue
   missing from one scan is not proof that it was fixed.
 - **Damaged or partial data** is described in a box above the results and included in exports.

@@ -8,6 +8,7 @@ from sentinel.contracts import (
     AssetEdge,
     RepositoryAssetGraph,
     RepositoryGraphAgentOutput,
+    RepositoryGraphAssetAnnotation,
     UnresolvedReference,
 )
 from sentinel.partitions import Partition
@@ -39,20 +40,28 @@ class AgenticRepositoryGraphBuilder:
         partitions: tuple[Partition, ...] | None = None,
         profile: ScanProfile | None = None,
     ) -> RepositoryAssetGraph:
+        self.failed_partitions = 0
         if not partitions:
             proposal = self.runtime.build_repository_graph(observations, profile=profile)
-        else:
-            proposal = self.merge(
-                tuple(
-                    parallel_map(
-                        lambda partition: self._build_or_fail_closed(
-                            observations, partition, profile
-                        ),
-                        partitions,
-                        profile.partition_concurrency if profile else 1,
-                    )
-                ),
-                tuple(partition.partition_id for partition in partitions),
+            return self._materialize(proposal, observations)
+        outputs = tuple(
+            parallel_map(
+                lambda partition: self._build_or_fail_closed(observations, partition, profile),
+                partitions,
+                profile.partition_concurrency if profile else 1,
+            )
+        )
+        proposal = self.merge(outputs, tuple(item.partition_id for item in partitions))
+        # A partition that ran always names its specialists; one that failed closed names none.
+        self.failed_partitions = sum(not output.specialist_reviews for output in outputs)
+        if self.failed_partitions == len(outputs):
+            # Nothing was reviewed, so the scan goes on with the parser's own graph and says so.
+            snapshot = observations.snapshot
+            warnings = tuple(dict.fromkeys((*snapshot.warnings, *proposal.coverage_warnings)))
+            return observations.model_copy(
+                update={
+                    "snapshot": snapshot.model_copy(update={"partial": True, "warnings": warnings})
+                }
             )
         return self._materialize(proposal, observations)
 
@@ -131,13 +140,13 @@ class AgenticRepositoryGraphBuilder:
         evidence = {item.evidence_id: item for item in observations.evidence}
         evidence_ids = set(evidence)
 
-        annotations = {}
+        annotations: dict[str, RepositoryGraphAssetAnnotation] = {}
         for asset_annotation in proposal.asset_annotations:
             if asset_annotation.asset_id not in assets:
                 raise InvalidRepositoryGraphAgentOutput("annotation references an unknown asset")
-            if asset_annotation.asset_id in annotations:
-                raise InvalidRepositoryGraphAgentOutput("duplicate agent asset annotation")
-            annotations[asset_annotation.asset_id] = asset_annotation
+            # The first one wins. Refusing a duplicate would stop the scan, and because the
+            # output is saved, every rerun too.
+            annotations.setdefault(asset_annotation.asset_id, asset_annotation)
 
         materialized_assets = []
         for asset in observations.assets:

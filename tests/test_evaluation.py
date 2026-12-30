@@ -92,7 +92,7 @@ def test_run_report_follows_each_known_problem_to_its_verdict():
             ("wrong weakness", "a.py", "CWE-20"),
         )
     )
-    report = evaluate_run(issues, problems, cutoffs=(1, 2))
+    report = evaluate_run(issues, problems, cutoffs=(1, 2, 3))
     known = report["known_problems"]
     assert [item["outcome"] for item in known["outcomes"]] == [
         "strongly_supported",
@@ -100,9 +100,9 @@ def test_run_report_follows_each_known_problem_to_its_verdict():
         "not_listed",
     ]
     assert (known["listed"]["count"], known["supported"]["count"]) == (2, 1)
-    assert known["listed_in_top"] == {"1": 1, "2": 2}
+    assert known["listed_in_top"] == {"1": 1, "2": 1, "3": 2}, "supported ones first"
     assert report["undecided"]["count"] == 2
-    assert report["ranking_quality"] == 0.5
+    assert report["priority_verdict_agreement"] == 0.5
     triage = report["human_triage"]
     assert (triage["supported_and_valid"]["count"], triage["supported_and_valid"]["of"]) == (1, 2)
     assert triage["ruled_out_but_valid"]["count"] == 1

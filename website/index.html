@@ -19,6 +19,7 @@ button{cursor:pointer;background:#233144;border:1px solid #42536b;border-radius:
 button[aria-pressed=true],button[aria-current=step]{background:var(--mint);color:#10251d;border-color:var(--mint);font-weight:700}
 button:disabled{opacity:.45;cursor:default}
 select,input,textarea{background:#0d1723;border:1px solid #47617b;border-radius:8px;padding:7px 10px}
+::placeholder{color:var(--muted);opacity:1}
 :is(button,select,input,textarea,a,summary,[tabindex="0"]):focus-visible{outline:3px solid #fff;outline-offset:2px}
 .label{font:700 11px/1.4 var(--mono);letter-spacing:.08em;text-transform:uppercase;color:var(--mint)}
 
@@ -28,6 +29,8 @@ select,input,textarea{background:#0d1723;border:1px solid #47617b;border-radius:
 .toolbar{display:grid;grid-template-columns:minmax(0,1fr);gap:9px;padding:11px 15px}
 .topline,.controls,#services,#views{display:flex;gap:7px;align-items:center;flex-wrap:wrap}
 .brand{font-size:21px;letter-spacing:-.04em}.brand b{color:var(--mint);margin-right:8px}
+#views button{background:none;border-color:transparent}#views button:hover{background:#1c2b3c}#views button[aria-pressed=true]{background:#17382f;border-color:#4b9d7b;color:var(--mint)}
+#services button{border-radius:999px;padding:4px 11px;font-size:12px}
 .topline>span{margin-right:auto;font:12px var(--mono);color:var(--muted)}
 .controls input{flex:1;min-width:190px}.controls select{font-size:13px}
 #run-replay{border-color:var(--mint);color:var(--mint);font-weight:700}#run-replay[aria-pressed=true]{color:#10251d}
@@ -40,12 +43,11 @@ select,input,textarea{background:#0d1723;border:1px solid #47617b;border-radius:
 .view-guide{padding:14px 18px;max-width:900px}.view-guide h1{margin:2px 0 4px}
 .empty{padding:50px 20px;text-align:center}
 
-/* Issues map */
-.network{position:relative;margin:8px auto}.network canvas{position:absolute;inset:0;pointer-events:none}
-.asset-node,.hub{position:absolute;transform:translate(-50%,-50%)}
-.asset-node{width:148px;padding:9px 6px;background:var(--raised);box-shadow:0 4px 18px #0006;font:700 12px/1.35 var(--mono);overflow-wrap:anywhere}
-.asset-node:is(:hover,:focus-visible){border-color:var(--mint)}.asset-node small{display:block;margin-top:3px;font:11px system-ui}.asset-node[aria-pressed=true] small{color:#204331}
-.hub{border:1px solid var(--mint);border-radius:32px;padding:12px 18px;background:#163330;color:var(--mint);font-weight:700;text-align:center}
+/* Issues, grouped by application area */
+.area-group{margin:14px 2px 0}.area-group h2{font-size:15px;margin-bottom:7px}.area-group h2 small{font-weight:400;margin-left:6px}
+.file-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(245px,100%),1fr));gap:9px}
+.asset-node{padding:11px 13px;background:var(--raised);border-color:var(--line);text-align:left;font:700 13px/1.35 var(--mono);overflow-wrap:anywhere;display:flex;flex-direction:column;gap:3px}
+.asset-node:is(:hover,:focus-visible){border-color:var(--mint)}.asset-node small{font:13px/1.4 system-ui}.asset-node[aria-pressed=true]{background:#1d3a35;color:var(--ink)}
 
 /* Graphs */
 .key{display:flex;gap:6px 13px;flex-wrap:wrap;margin-top:8px;padding:7px 13px;font-size:12px;color:var(--muted)}.key i{display:inline-block;width:10px;height:10px;border-radius:50%;margin-right:5px}
@@ -65,8 +67,9 @@ select,input,textarea{background:#0d1723;border:1px solid #47617b;border-radius:
 .module-table td{padding:11px 14px;border-top:1px solid var(--faint);vertical-align:top;overflow-wrap:break-word}
 .module-table tbody tr{scroll-margin:40px 0 8px}.module-table tbody tr:hover{background:#1a2a3b}.module-table tr[aria-current=true]{background:#1d3444;box-shadow:inset 3px 0 var(--mint)}
 .candidate-link{display:block;width:100%;padding:0;border:0;background:none;text-align:left;font-weight:700}.candidate-link small,.module-table td>small{display:block;font-size:12px;font-weight:400;margin-top:3px}
-.priority{font-weight:700;color:var(--mint);white-space:nowrap}
-.status-pill{display:inline-block;border:1px solid #53677d;border-radius:999px;padding:2px 9px;font-size:12px;font-weight:700;color:var(--muted);white-space:nowrap}
+.module-table th:nth-child(2){width:42%}.module-table td:nth-child(3){overflow-wrap:anywhere}
+.priority{font-weight:700;color:var(--mint)}
+.status-pill{display:inline-block;border:1px solid #53677d;border-radius:999px;padding:2px 9px;font-size:12px;font-weight:700;color:var(--muted)}
 .status-pill.high{border-color:#4b9d7b;background:#17382f;color:var(--mint)}.status-pill.refuted{border-color:#7f6a8d;color:var(--violet)}.status-pill.pending{border-color:#755f42;color:var(--amber)}.status-pill.mine{border-style:dashed;margin-top:6px;color:var(--ink)}
 .pages{display:flex;gap:10px;align-items:center;justify-content:center;padding:12px;border-top:1px solid var(--faint);color:var(--muted)}
 .empty-row{text-align:center;padding:44px 16px!important;color:var(--muted)}.empty-row button{margin-top:10px}
@@ -85,7 +88,7 @@ select,input,textarea{background:#0d1723;border:1px solid #47617b;border-radius:
 .facts{margin:6px 0;display:grid;grid-template-columns:auto 1fr;gap:3px 14px}.facts dt{color:var(--muted)}
 .close-panel{float:right;margin-left:8px;padding:4px 10px}.pager{display:flex;gap:8px;align-items:center;margin-bottom:12px;color:var(--muted);font-size:13px}
 .triage{display:grid;gap:4px}.triage label{margin-top:6px;font-weight:700}.triage textarea{min-height:74px;resize:vertical}
-@media(min-width:1280px){.content.split #asset-map{width:calc(100% - 452px)}}
+@media(min-width:1000px){.content.split #asset-map{width:calc(100% - 452px)}}
 
 /* Too narrow for columns: each issue becomes a card that keeps every field. */
 @container results (max-width:740px){
@@ -93,18 +96,20 @@ select,input,textarea{background:#0d1723;border:1px solid #47617b;border-radius:
  .module-table tr{display:grid;grid-template-columns:1fr auto;gap:5px 12px;padding:13px 15px;border-top:1px solid var(--faint)}
  .module-table td{padding:0;border:0;grid-column:1/-1}.module-table td.priority{grid-column:1}.module-table td.result{grid-column:2;grid-row:1;text-align:right}
 }
-@media(max-width:600px){
+/* Phones, and short windows such as a laptop at 200% zoom: the whole page scrolls. */
+@media(max-width:600px),(max-height:560px){
  .workspace{height:auto;min-height:100dvh;padding:8px;gap:8px}#asset-map{overflow:visible}
  #services{flex:1 1 100%;min-width:0;flex-wrap:nowrap;overflow-x:auto;padding:4px}#services button{flex:none}.controls select{flex:1 1 40%;min-width:0}.controls input{flex:1 1 100%}.legend #run-status{margin-left:0;flex-basis:100%}
  #asset-detail{position:fixed;inset:auto 8px 8px;width:auto;max-height:78dvh}
 }
+@media(min-width:601px) and (max-height:560px){#asset-detail{inset:8px 8px 8px auto;width:min(440px,calc(100% - 16px));max-height:none}}
 @media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
 </style>
 <main class="workspace">
 <button class="skip" id="skip">Skip to results</button>
 <header class="toolbar">
  <div class="topline"><strong class="brand"><b aria-hidden="true">◆</b>Sentinel</strong><span>OWASP crAPI security review · saved, read-only</span><div id="views" role="group" aria-label="Explore scan results"><button data-view="findings" aria-pressed="true">Issues</button><button data-view="module1" aria-pressed="false">Review queue</button><button data-view="repo" aria-pressed="false">Code map</button><button data-view="vuln" aria-pressed="false">Attack paths</button><button data-view="compare" aria-pressed="false">Compare runs</button></div><button id="run-replay" data-view="replay" aria-pressed="false">Replay scan results</button></div>
- <div class="controls"><div id="services" role="group" aria-label="Application area"></div><select id="result-filter" aria-label="Filter by scan result" hidden></select><select id="triage-filter" aria-label="Filter by your triage" hidden></select><input id="asset-search" type="search" aria-label="Search scan results"></div>
+ <div class="controls"><div id="services" role="group" aria-label="Application area"></div><select id="result-filter" aria-label="Filter by scan result" hidden></select><select id="triage-filter" aria-label="Filter by your triage" hidden></select><input id="asset-search" type="search" aria-label="Search scan results"><button id="clear-filters" hidden>Clear filters</button></div>
 </header>
 <div id="data-problems" role="alert" hidden><strong>Some saved data is missing or damaged</strong><ul></ul></div>
 <div class="content"><div id="asset-map" role="region" aria-label="Results" tabindex="-1"></div><aside id="asset-detail" aria-label="Security issue details" hidden></aside></div>
@@ -202,17 +207,19 @@ const STATUS_HELP={
  strongly_supported:'The source code shows every code-level condition for this issue. It has not been confirmed in a running app.',
  inconclusive:'At least one code-level condition could not be verified. Treat this as a lead, not a finding.',
  not_analyzed:'The detailed review did not finish, so there is no result yet.',
- refuted:'The review found code that prevents this issue.',
+ refuted:'The review concluded that this specific weakness does not apply. Read its reasons: they may mention a related problem.',
  confirmed:'The code shows this issue, and facts about the running app support it too.'};
 const EVIDENCE_ORIGINS={observed:'read directly from the code',official:'from an official catalog',derived_rule:'derived by a fixed rule',agent_inference:'inferred by the model',unknown:'origin not recorded'};
 const label=(names,key)=>Object.hasOwn(names,key)?names[key]:'';
 const displayService=service=>label(SERVICE_LABELS,service)||service.replaceAll('-',' ');
 const displayStatus=status=>label(STATUS_LABELS,status)||(status.charAt(0).toUpperCase()+status.slice(1)).replaceAll('_',' ');
 const displayFileType=language=>({asset:'Configuration file',go:'Go file',java:'Java file',javascript:'JavaScript file',python:'Python file',typescript:'TypeScript file'}[String(language).toLowerCase()]||String(language||'Code').toUpperCase()+' file');
-const reviewPriority=score=>score===null?'No priority':score>=.75?'Review first':score>=.5?'Review soon':'Standard review';
+// Issues the code supports come first, ruled-out ones last. The scan's own priority orders each group.
+const reviewGroup=row=>row.verification_status==='refuted'?2:['strongly_supported','confirmed'].includes(row.verification_status)?0:1;
+const reviewOrder=row=>['Review first',row.priority>=.75?'Review soon':'Review later','Review last'][reviewGroup(row)];
 const shortLabel=(value,limit)=>value.length>limit?value.slice(0,limit-1)+'…':value;
 const issueName=item=>label(FRIENDLY_ISSUE_NAMES,item.cwe||item.id)||item.name||item.label;
-const matches=(query,...values)=>values.join(' ').toLowerCase().includes(query);
+const matches=(query,...values)=>{const text=values.join(' ').toLowerCase();return ReviewCore.searchWords(query).every(word=>text.includes(word))};
 const plural=(count,noun)=>count+' '+noun+(count===1?'':'s');
 const recorded=value=>value===null?'Not recorded':String(value);
 const fileName=path=>path.split('/').pop();
@@ -229,6 +236,12 @@ const plainLanguage=value=>{
  .replace(/Module II review/gi,'detailed review')
  .replace(/Module II/gi,'detailed review')
  .replace(/Module I/gi,'initial scan')
+ .replace(/the typed review failed/gi,'the detailed review did not finish')
+ .replace(/candidate C\d{6}/gi,'this issue')
+ .replace(/\s*\([AES]\d{6}(?:[-,\s]+[AES]\d{6})*\)/g,'')
+ .replace(/(?:source spans? )?\b[AES]\d{6}\b(?:(?:, and |, | and | through | to |\s*->\s*|[-–])[AES]\d{6}\b)*/g,codes=>{
+  const many=codes.match(/[AES]\d{6}/g).length>1;return /A\d{6}/.test(codes)?(many?'several scanned files':'a scanned file'):many?'several code excerpts':'a code excerpt'})
+ .replace(/\bE#{3,}/g,'evidence').replace(/\bS#{3,}(?: source-span)?/g,'source-line')
  .replaceAll('source/sink evidence references','supporting code references');
  return /^[A-Z]/.test(value)?text.charAt(0).toUpperCase()+text.slice(1):text;
 };
@@ -241,18 +254,22 @@ const SEARCH_HINTS={vuln:'Search issues, OWASP risks, or attacks…',module1:'Se
 const PAGE_SIZE=100;
 const services=[...new Set(run.rows.map(row=>row.service))].sort();
 let view='findings',activeService=services.includes('identity')?'identity':services[0]||'Repository',allAreas=true;
-let queuePage=1,replayStep=1,openItem='',pinned=null,opener=null,restoringFocus=false;
+let queuePage=1,replayStep=1,openItem='',pinned=null,opener=null;
 const map=$('#asset-map'),panel=$('#asset-detail'),search=$('#asset-search'),resultFilter=$('#result-filter'),triageFilter=$('#triage-filter'),status=$('#run-status');
 const itemKey=id=>id.replace(/^candidate:/,'').slice(0,16);
 const usesArea=name=>['findings','module1','repo'].includes(name);
+const everyArea=()=>allAreas&&view!=='repo';
+// Where each view was left, so moving between views keeps its filters.
+const lastAddress={};
 function addressFor(name,extra={}){
  const parts=new URLSearchParams();
- if(usesArea(name))parts.set('area',name==='module1'&&allAreas?'all':activeService);
+ if(usesArea(name))parts.set('area',name!=='repo'&&allAreas?'all':activeService);
  Object.entries(extra).forEach(([key,value])=>{if(value)parts.set(key,value)});
  const query=parts.toString();return '#'+name+(query?'?'+query:'');
 }
 function saveAddress(){
- const address=addressFor(view,{result:view==='module1'&&resultFilter.value,triage:view==='module1'&&triageFilter.value,q:search.value.trim(),page:view==='module1'&&queuePage>1&&queuePage,step:view==='replay'&&replayStep,item:openItem});
+ const place={result:view==='module1'&&resultFilter.value,triage:view==='module1'&&triageFilter.value,q:search.value.trim(),page:view==='module1'&&queuePage>1&&queuePage,step:view==='replay'&&replayStep};
+ const address=addressFor(view,{...place,item:openItem});lastAddress[view]=addressFor(view,place);
  // Browsers may refuse very frequent updates. The page still works, so carry on.
  try{if(address!==location.hash)history.replaceState(null,'',address)}catch{}
 }
@@ -260,7 +277,7 @@ function go(address){if(address===location.hash)showView();else location.hash=ad
 function showView(){
  const [name,query='']=location.hash.slice(1).split('?'),asked=new URLSearchParams(query),area=asked.get('area');
  view=Object.hasOwn(VIEWS,name)?name:'findings';
- if(view==='module1')allAreas=!services.includes(area);
+ if(['findings','module1'].includes(view))allAreas=!services.includes(area);
  if(services.includes(area))activeService=area;
  setFilter(resultFilter,asked.get('result'));setFilter(triageFilter,asked.get('triage'));
  queuePage=Number(asked.get('page'))||1;
@@ -268,7 +285,7 @@ function showView(){
  document.title=VIEWS[view]+' · Sentinel';
  $$('[data-view]').forEach(button=>button.setAttribute('aria-pressed',String(button.dataset.view===view)));
  $('#services').hidden=!usesArea(view);search.hidden=['compare','replay'].includes(view);
- allButton.hidden=resultFilter.hidden=triageFilter.hidden=view!=='module1';
+ resultFilter.hidden=triageFilter.hidden=view!=='module1';allButton.hidden=view==='repo';
  $('.controls').hidden=search.hidden;
  search.value=search.hidden?'':asked.get('q')||'';search.placeholder=SEARCH_HINTS[view]||'Search files or security issues…';
  const item=asked.get('item');
@@ -285,12 +302,15 @@ function openSaved(item){
 const TRIAGE_KEY='sentinel-triage:'+(scan.snapshot_id||'unknown');
 // Null means the browser does not allow storage, or the stored text is unreadable.
 const readTriage=()=>{try{return ReviewCore.cleanTriage(JSON.parse(localStorage.getItem(TRIAGE_KEY)||'{}'))}catch{return null}};
-let triage=readTriage()||{},triageChanged=false;
+let triage=readTriage()||{},unsaved=false,triageChanged=false,refreshTriageFields=()=>{};
+// What is stored, so changes made in another tab are kept. After a failed save, storage is behind
+// and this page holds the only complete copy.
+const currentTriage=()=>unsaved?{...readTriage(),...triage}:readTriage()||triage;
 function saveTriage(changes){
- // Start from what is stored, so changes made in another tab are kept.
- const next=ReviewCore.cleanTriage({...(readTriage()||triage),...changes});
+ const next=ReviewCore.cleanTriage({...currentTriage(),...changes});
  triage=next;triageChanged=true;
- try{localStorage.setItem(TRIAGE_KEY,JSON.stringify(next));return true}catch{return false}
+ try{localStorage.setItem(TRIAGE_KEY,JSON.stringify(next));unsaved=false}catch{unsaved=true}
+ return !unsaved;
 }
 const triageLabel=id=>triage[id]?label(ReviewCore.TRIAGE_STATUSES,triage[id].status)||'Note added':'';
 const triageMatches=row=>{const wanted=triageFilter.value,mine=triage[row.id];return !wanted||(wanted==='none'?!mine:wanted==='any'?Boolean(mine):mine?.status===wanted)};
@@ -310,15 +330,35 @@ function triageBlock(row){
   if(wrong)lineLink.textContent='Use a line number or a range, such as 40-52. It is not saved yet.';
   else if(range){const link=codeLink(row.path,'Open these lines on GitHub ↗',range.start,range.end);if(link)lineLink.append(link)}
  };
- const update=()=>{
+ // Only the edited field is written, so an edit to another field in another tab is kept.
+ const update=(key,element)=>{
   showLines();
-  const kept=saveTriage({[row.id]:{status:choice.value,note:note.value,lines:lines.value}});
+  if(element.getAttribute('aria-invalid')==='true'){hint.textContent='';return}
+  const kept=saveTriage({[row.id]:{...currentTriage()[row.id],[key]:element.value}});
   hint.textContent=kept?'Saved in this browser.':'This browser did not allow saving. Export the review before you close the page.';
   const button=$$('.candidate-link').find(item=>item.dataset.item===itemKey(row.id));if(button)showTriagePill(button.closest('tr'),row.id);
+  showProgress();
  };
- choice.addEventListener('change',update);lines.addEventListener('input',update);note.addEventListener('input',update);
+ choice.addEventListener('change',()=>update('status',choice));lines.addEventListener('input',()=>update('lines',lines));note.addEventListener('input',()=>update('note',note));
+ refreshTriageFields=()=>{const now=triage[row.id]||{};[[choice,'status'],[lines,'lines'],[note,'note']].forEach(([element,key])=>{if(element!==document.activeElement||!document.hasFocus())element.value=now[key]||''});showLines()};
  showLines();return block;
 }
+function showProgress(){const place=$('#triage-progress');if(place)place.textContent='You have a status or note on '+run.rows.filter(row=>triage[row.id]).length+' of '+plural(run.rows.length,'issue')+'.'}
+// Another tab changed the notes: show them here too, except in the field being typed in right now.
+function notesChangedElsewhere(){
+ triage=currentTriage();showProgress();
+ const byKey=new Map(queueRows.map(row=>[itemKey(row.id),row]));
+ $$('.candidate-link').forEach(button=>showTriagePill(button.closest('tr'),byKey.get(button.dataset.item).id));
+ if(panel.querySelector('.triage'))refreshTriageFields();
+}
+// Adds notes from an export of this same scan. Returns what happened, in words.
+function restoreNotes(other){
+ if(other.summary.snapshot_id!==scan.snapshot_id)return 'These notes belong to a different scan, so none were added.';
+ const {added,differing}=ReviewCore.mergeNotes(run,currentTriage(),other.triage||{}),count=Object.keys(added).length;
+ if(count&&!saveTriage(added))return 'This browser did not allow saving.';
+ return (count?plural(count,'note')+' added.':'No new notes in this file.')+(differing?' '+differingNotes(differing):'');
+}
+const differingNotes=count=>plural(count,'note')+(count===1?' differs from the one':' differ from those')+' already in this browser and '+(count===1?'was':'were')+' not changed.';
 function showTriagePill(line,id){
  line.querySelector('.mine')?.remove();
  if(triage[id])line.querySelector('.result').append(document.createElement('br'),node('span','You: '+triageLabel(id),'status-pill mine'));
@@ -327,23 +367,22 @@ function showTriagePill(line,id){
 // ---- Details panel
 function closePanel(){
  const returnTo=panel.contains(document.activeElement)?opener:null,wasOpen=!panel.hidden;
- pinned=null;opener=null;openItem='';panel.hidden=true;panel.dataset.path='';$('.content').classList.remove('split');
+ pinned=null;opener=null;openItem='';panel.hidden=true;$('.content').classList.remove('split');
  $$('.asset-node').forEach(button=>button.setAttribute('aria-pressed','false'));
  $$('.module-table tr[aria-current]').forEach(row=>row.removeAttribute('aria-current'));
  $$('#graph-view .pinned').forEach(item=>item.classList.remove('pinned'));
- // Clear the selection's dimming but keep the search highlighting.
- $$('#graph-view g,#graph-view line').forEach(item=>item.classList.toggle('dim','unmatched' in item.dataset));
- // Focusing a map node normally previews it, which would reopen the panel just closed.
- if(returnTo&&returnTo.isConnected){restoringFocus=true;returnTo.focus();restoringFocus=false}
+ clearHighlight();
+ if(returnTo&&returnTo.isConnected)returnTo.focus();
  if(wasOpen)saveAddress();
 }
+// Clear the selection's dimming but keep the search highlighting.
+function clearHighlight(){$$('#graph-view g,#graph-view line').forEach(item=>item.classList.toggle('dim','unmatched' in item.dataset))}
 function dismissPanel(){
  const position=$$('.candidate-link').indexOf(opener);
  closePanel();
  // A changed note can move an issue out of the triage filter, so refresh the list it left.
  if(view==='module1'&&triageChanged&&triageFilter.value){triageChanged=false;drawMap();($$('.candidate-link')[Math.min(Math.max(position,0),$$('.candidate-link').length-1)]||triageFilter).focus()}
 }
-// Opening details on purpose moves focus to them; a hover or focus preview never does.
 function focusPanel(from){
  opener=from;const heading=panel.querySelector('h2');heading.tabIndex=-1;heading.focus();panel.scrollTop=0;
 }
@@ -377,7 +416,7 @@ function evidenceItems(items){
 const SECOND_REVIEW={supported:'Also found the problem in the code',not_shown:'Could not show the problem from the code',refuted:'Found code that prevents the problem'};
 function evidenceBlock(row){
  const block=node('div');
- block.append(facts([['First scan',row.observed_evidence_count===null?'Not recorded':plural(row.observed_evidence_count,'code signal')],['Detailed review',row.source_sink_evidence_count===null?'Not recorded':plural(row.source_sink_evidence_count,'supporting code reference')],...(row.independent_verdict?[['Second reviewer',label(SECOND_REVIEW,row.independent_verdict)||readable(row.independent_verdict)]]:[])]));
+ block.append(facts([['First scan',row.observed_evidence_count===null?'Not recorded':plural(row.observed_evidence_count,'code signal')],['Detailed review',row.verification_status==='not_analyzed'?'Not reviewed':row.source_sink_evidence_count===null?'Not recorded':plural(row.source_sink_evidence_count,'supporting code reference')],...(row.independent_verdict?[['Second reviewer',label(SECOND_REVIEW,row.independent_verdict)||readable(row.independent_verdict)]]:[])]));
  if(row.evidence===undefined)block.append(node('p','This saved file has the number of references, not the lines they point to. Check the file itself before you decide.','note'));
  else{
   if(row.evidence.length)block.append(node('h4','Supporting code'),evidenceItems(row.evidence));
@@ -395,7 +434,9 @@ function relevantWarnings(row){
 }
 function uncertaintyBlock(row){
  const block=node('div'),warnings=relevantWarnings(row).map(item=>plainLanguage(item).replace(/^\[[^\]]+\]\s*/,''));
- if(row.preconditions.length)block.append(node('h4','Not yet confirmed: what must be true for this to be exploitable'),list(row.preconditions.map(readable)));
+ // The first scan writes these before any review. After a decided review they are not open questions.
+ const decided=reviewGroup(row)!==1;
+ if(row.preconditions.length)block.append(node('h4',decided?'What the first scan set out to check':'Not yet confirmed: what must be true for this to be exploitable'),...(decided?[node('p',row.verification_status==='refuted'?'The detailed review above says why it ruled the issue out.':'The detailed review found that the code supports this issue. It may not have settled every point here, such as who can reach it in a running app.','note')]:[]),list(row.preconditions.map(readable)));
  if(row.assumptions.length)block.append(node('h4','Assumptions the review made'),list(row.assumptions.map(readable)));
  if(warnings.length)block.append(fold('What the scan could not verify in '+displayService(row.service)+' ('+warnings.length+')',false,list(warnings)));
  return block;
@@ -404,18 +445,19 @@ function nextSteps(row){
  const result=row.verification_status,[change,test]=label(plans,row.cwe)||DEFAULT_PLAN;
  let gate='Review the source evidence and obtain maintainer approval before applying the change.';
  if(result==='inconclusive')gate='Resolve the evidence gap before approving a code change.';
- if(result==='refuted')gate='Mark this concern as ruled out based on the recorded evidence. Reopen it only if new evidence appears.';
+ if(result==='refuted')gate="Check the review's reasons before you close this. Open a separate issue for any related problem they mention.";
  if(result==='not_analyzed')gate='Finish the detailed review before deciding on any change.';
  return list(['refuted','not_analyzed'].includes(result)?[gate]:[gate,change,test],'ol');
 }
+const leadBlock=row=>[node('h3','The lead'),node('p','Written by the first scan, before the detailed review.','note'),node('p',plainLanguage(row.hypothesis))];
 const sourceBlock=row=>facts([['Saved scan',scan.source_artifact||'Not recorded'],['Code version',scan.commit_sha||'Not recorded'],['Issue ID',row.id]]);
 function appendCodeLink(path){const link=codeLink(path,'View this file on GitHub ↗');if(link)panel.append(link)}
 
-// ---- Issues map
+// ---- Issues, by file
 const serviceOf=ReviewCore.serviceOf;
 function selectAsset(path){
  const rows=grouped.get(path);
- openPanel(pinned?'Selected file':'File with high-confidence issues',displayFile(path),path);
+ openPanel('Selected file',displayFile(path),path);$('.content').classList.add('split');
  panel.append(node('p',displayFileType(rows[0].language)+' · '+displayService(rows[0].service)));appendCodeLink(path);
  rows.forEach(row=>{
   const estimate=severity.get(row.id),[change,test]=label(plans,row.cwe)||DEFAULT_PLAN;
@@ -442,31 +484,29 @@ function addViewGuide(title,description,kind='Security scan results'){
  const guide=node('section','','view-guide');guide.append(node('div',kind,'label'),node('h1',title),node('p',description));map.append(guide);
 }
 function drawIssues(query){
- addViewGuide('High-confidence security issues','Explore the '+highRows.length+' issues with the strongest supporting evidence. Choose an application area, then select a file to understand the risk and recommended next steps.');
- const paths=[...grouped.keys()].filter(path=>query?grouped.get(path).some(row=>matches(query,path,row.cwe,row.name,issueName(row),row.hypothesis)):serviceOf(path)===activeService);
+ addViewGuide('Security issues the code supports','Sentinel uses AI agents to find possible weaknesses in source code, then tries to check each one against the code'+(run.statuses.not_analyzed?' ('+run.statuses.not_analyzed+' of '+run.rows.length+' checks did not finish)':'')+'. This is a saved scan of OWASP crAPI, a training app built with known weaknesses. Nothing here was confirmed in a running app.');
+ const paths=[...grouped.keys()].filter(path=>(allAreas||serviceOf(path)===activeService)&&grouped.get(path).some(row=>matches(query,path,row.cwe,row.name,issueName(row),row.hypothesis)));
  status.textContent=plural(paths.length,'file')+' shown. Select one to see details.';
- if(!paths.length){map.append(node('p',query?'No files or security issues match your search.':'No high-confidence issues in '+displayService(activeService)+'. The review queue may still list leads there.','empty'));return}
- const width=Math.max(300,map.clientWidth-4),height=Math.max(map.clientHeight-map.lastChild.offsetHeight-24,Math.ceil(paths.length/2)*72+90),cx=width/2,cy=height/2;
- const network=node('div','','network'),canvas=document.createElement('canvas'),hub=node('div',query?'Search results':displayService(activeService),'hub');
- network.style.width=width+'px';network.style.height=height+'px';canvas.width=width;canvas.height=height;canvas.setAttribute('aria-hidden','true');
- hub.style.left=cx+'px';hub.style.top=cy+'px';network.append(canvas,hub);
- const pen=canvas.getContext('2d');pen.strokeStyle='#53728e';pen.lineWidth=1.5;
- paths.forEach((path,i)=>{
-  const x=i%2?width*.76:width*.24,rowsDown=Math.ceil(paths.length/2),y=rowsDown===1?height*.24:45+Math.floor(i/2)*(height-90)/(rowsDown-1);
-  pen.beginPath();pen.moveTo(cx,cy);pen.bezierCurveTo((cx+x)/2,cy,(cx+x)/2,y,x,y);pen.stroke();
-  const button=node('button',displayFile(path),'asset-node');button.dataset.item=path;button.style.left=x+'px';button.style.top=y+'px';button.setAttribute('aria-pressed','false');
-  button.append(node('small',plural(grouped.get(path).length,'high-confidence issue')));
-  const show=()=>{const left=i%2&&window.innerWidth>600;panel.style.left=left?'0':'';panel.style.right=left?'auto':'';panel.dataset.path=path;selectAsset(path)};
-  const preview=()=>{if(!pinned&&!restoringFocus&&panel.dataset.path!==path)show()};
-  button.addEventListener('pointerenter',preview);button.addEventListener('focus',preview);
-  button.addEventListener('click',()=>{pinned=openItem=path;show();focusPanel(button);saveAddress()});
-  network.append(button);
+ if(!paths.length){
+  const elsewhere=query&&!allAreas,text=elsewhere?'No high-confidence issues in '+displayService(activeService)+' match your search.':query?'No high-confidence issues match your search. The review queue may still list leads.':'No high-confidence issues in '+(allAreas?'this scan':displayService(activeService))+'. The review queue may still list leads there.',empty=node('div','','empty');
+  empty.append(node('p',text));if(elsewhere)empty.append(action('Search all areas',()=>{allAreas=true;changeFilter();map.focus()}));
+  map.append(empty);return;
+ }
+ services.filter(service=>paths.some(path=>serviceOf(path)===service)).forEach(service=>{
+  const group=node('section','','area-group'),heading=node('h2',displayService(service)),grid=node('div','','file-grid'),mine=paths.filter(path=>serviceOf(path)===service);
+  heading.append(node('small',plural(mine.reduce((sum,path)=>sum+grouped.get(path).length,0),'issue')));
+  mine.forEach(path=>{
+   const button=node('button',displayFile(path),'asset-node');button.dataset.item=path;button.setAttribute('aria-pressed','false');
+   [...new Set(grouped.get(path).map(issueName))].forEach(name=>button.append(node('small',name)));
+   button.addEventListener('click',()=>{pinned=openItem=path;selectAsset(path);focusPanel(button);saveAddress()});
+   grid.append(button);
+  });
+  group.append(heading,grid);map.append(group);
  });
- map.append(network);
 }
 
 // ---- Review queue
-const queueIndex=ReviewCore.buildIndex(run.rows,row=>[issueName(row),displayStatus(row.verification_status),displayService(row.service)].join('\n'));
+const queueIndex=ReviewCore.buildIndex([...run.rows].sort((a,b)=>reviewGroup(a)-reviewGroup(b)),row=>[issueName(row),displayStatus(row.verification_status),displayService(row.service)].join('\n'));
 let queueRows=[];
 function showIssue(row,focusOn){
  const index=queueRows.indexOf(row),page=Math.floor(index/PAGE_SIZE)+1;
@@ -477,9 +517,9 @@ function showIssue(row,focusOn){
  const pager=node('nav','','pager');pager.setAttribute('aria-label','Move between potential issues');
  pager.append(move('← Previous',-1),node('span',(index+1)+' of '+queueRows.length),move('Next →',1));panel.firstChild.after(pager);
  const link=codeLink(row.path,'View this file on GitHub ↗'),estimate=severity.get(row.id);
- panel.append(node('p','Official name: '+row.name+' · '+row.cwe+(estimate&&estimate!=='unknown'?' · Estimated severity: '+estimate:''),'note'),verdictBlock(row.verification_status),node('p',plainLanguage(row.hypothesis)));
+ panel.append(node('p','Official name: '+row.name+' · '+row.cwe+(estimate&&estimate!=='unknown'?' · Estimated severity: '+estimate:''),'note'),verdictBlock(row.verification_status));
  if(link)panel.append(link);
- panel.append(node('h3','Why this was flagged'),evidenceBlock(row),fold('Read the detailed review',true,node('p',plainLanguage(row.summary))),
+ panel.append(...leadBlock(row),node('h3','What the detailed review found'),node('p',plainLanguage(row.summary)),evidenceBlock(row),
   node('h3','What is still uncertain'),uncertaintyBlock(row),node('h3','Recommended next steps'),nextSteps(row),triageBlock(row),node('h3','Where this came from'),sourceBlock(row));
  $('.content').classList.add('split');
  const links=$$('.candidate-link'),mine=links.find(button=>button.dataset.item===openItem);
@@ -495,12 +535,13 @@ function showIssue(row,focusOn){
 function fillQueuePage(){
  const {page,pages,start,end}=ReviewCore.paginate(queueRows.length,queuePage,PAGE_SIZE),body=$('.module-table tbody'),lines=document.createDocumentFragment();queuePage=page;
  queueRows.slice(start,end).forEach(row=>{
-  const line=document.createElement('tr'),priority=node('td',reviewPriority(row.priority),'priority'),issue=node('td',''),place=node('td',''),evidence=node('td','','evidence'),result=node('td','','result');
-  if(row.priority!==null)priority.append(node('small','Score '+row.priority.toFixed(2)));
+  const line=document.createElement('tr'),priority=node('td',reviewOrder(row),'priority'),estimate=severity.get(row.id),issue=node('td',''),place=node('td',''),evidence=node('td','','evidence'),result=node('td','','result');
+  if(row.priority!==null)priority.append(node('small','Scan priority '+row.priority.toFixed(2)));
+  if(estimate&&estimate!=='unknown')priority.append(node('small','Severity: '+estimate+' (estimate)'));
   const open=action(issueName(row),()=>showIssue(row),'candidate-link');open.dataset.item=itemKey(row.id);
-  open.append(node('small',shortLabel(plainLanguage(row.hypothesis),180)),node('small','Official name: '+row.name+' · '+row.cwe));issue.append(open);
+  open.append(node('small',shortLabel(plainLanguage(row.hypothesis),130)),node('small',row.cwe+' · '+shortLabel(row.name,70)));issue.append(open);
   place.append(node('strong',displayFile(row.path)),node('small',displayService(row.service)+' · '+displayFileType(row.language)));
-  evidence.append(node('span',plural(row.observed_evidence_count??0,'code signal')),node('small',plural(row.source_sink_evidence_count??0,'reference')));
+  evidence.append(node('span',plural(row.observed_evidence_count??0,'code signal')),node('small',row.verification_status==='not_analyzed'?'Not reviewed':plural(row.source_sink_evidence_count??0,'reference')));
   result.append(node('span',displayStatus(row.verification_status),'status-pill '+statusClass(row.verification_status)));
   line.append(priority,issue,place,evidence,result);[...line.cells].forEach(cell=>cell.setAttribute('role','cell'));line.setAttribute('role','row');
   showTriagePill(line,row.id);lines.append(line);
@@ -519,9 +560,10 @@ function drawQueue(query){
  queueRows=found.rows;triageChanged=false;
  [...resultFilter.options].forEach(option=>{option.textContent=(option.value?displayStatus(option.value):'All results')+' ('+(option.value?found.counts[option.value]||0:found.total)+')'});
  const shell=node('section','','module-view'),heading=node('div','','module-heading'),intro=node('div',''),tools=node('div','','actions');
- intro.append(node('h1','Security review queue'),node('p','Every potential issue from the saved scan, most urgent first. Only “High confidence” means the code itself supports the issue. The rest are leads or already ruled out.'));
+ intro.append(node('h1','Security review queue'),node('p','Every potential issue from the saved scan. Only “High confidence” means the code itself supports the issue. The rest are leads or were ruled out. High-confidence issues come first, and scan priority orders each group; it does not say how sure the scan is.'));
+ const progress=node('p','');progress.id='triage-progress';intro.append(progress);
  const exportAs=(text,type,make)=>action(text,()=>{saveFile('sentinel-review-'+String(scan.commit_sha||'scan').slice(0,7)+'.'+type,make());status.textContent='Exported all '+run.rows.length+' issues and your notes.'});
- tools.append(exportAs('Export JSON','json',()=>ReviewCore.exportJson(run,triage)),exportAs('Export Markdown','md',()=>ReviewCore.exportMarkdown(run,triage,{resultLabel:displayStatus,title:issueName})));
+ tools.append(exportAs('Export JSON','json',()=>ReviewCore.exportJson(run,triage)),exportAs('Export Markdown','md',()=>ReviewCore.exportMarkdown(run,triage,{resultLabel:displayStatus,title:issueName})),importNotes());
  heading.append(intro,tools);
  // Explicit roles keep the table a table for screen readers when it is shown as cards.
  const table=node('table','','module-table'),head=document.createElement('thead'),names=document.createElement('tr'),body=document.createElement('tbody');
@@ -529,8 +571,19 @@ function drawQueue(query){
  table.setAttribute('role','table');table.setAttribute('aria-label','Potential issues');names.setAttribute('role','row');head.setAttribute('role','rowgroup');body.setAttribute('role','rowgroup');
  head.append(names);table.append(head,body);
  const pages=node('nav','','pages');pages.setAttribute('aria-label','Queue pages');
- shell.append(heading,table,pages);map.append(shell);fillQueuePage();
- status.textContent=(query?'Search results':allAreas?'All areas':displayService(activeService))+' · '+queueRows.length+' of '+run.rows.length+' potential issues';
+ shell.append(heading,table,pages);map.append(shell);showProgress();fillQueuePage();
+ status.textContent=(allAreas?'All areas':displayService(activeService))+(query?' · search':'')+' · '+queueRows.length+' of '+run.rows.length+' potential issues';
+}
+function importNotes(){
+ const block=node('span',''),picker=document.createElement('input');picker.type='file';picker.id='notes-file';picker.accept='.json';picker.hidden=true;
+ picker.addEventListener('change',async()=>{
+  const file=picker.files[0];if(!file)return;
+  let message;try{message=restoreNotes(ReviewCore.parseRun(await file.text()))}catch(error){message=error.message}
+  if(view==='module1'){drawMap();$('#notes-message').textContent=message;$('#import-notes').focus()}
+  status.textContent=message;
+ });
+ const open=action('Import notes',()=>picker.click()),said=node('p','','note');open.id='import-notes';said.id='notes-message';
+ block.append(open,picker,said);return block;
 }
 function saveFile(name,text){
  const link=document.createElement('a'),url=URL.createObjectURL(new Blob([text],{type:'text/plain;charset=utf-8'}));
@@ -582,8 +635,9 @@ function comparison(){
  block.append(title,numbers,node('p','An issue missing from one run is not proof that it was fixed or is new. The scans may have looked at different code or reached different leads.'));
  if(otherRun.summary.snapshot_id&&otherRun.summary.snapshot_id===scan.snapshot_id)block.append(node('p','Both files come from the same scan.'));
  if(otherRun.problems.length)block.append(node('p','The other file has problems, so this comparison may be incomplete:'),list(otherRun.problems.slice(0,10)));
- const restorable=otherRun.summary.snapshot_id===scan.snapshot_id?Object.entries(otherRun.triage||{}).filter(([id])=>!triage[id]&&run.rows.some(row=>row.id===id)):[];
- if(restorable.length)block.append(action('Restore '+plural(restorable.length,'triage note')+' from this file',()=>{const kept=saveTriage(Object.fromEntries(restorable));drawMap();$('.compare h2').focus();status.textContent=kept?plural(restorable.length,'note')+' restored.':'This browser did not allow saving.'}));
+ const {added,differing}=otherRun.summary.snapshot_id===scan.snapshot_id?ReviewCore.mergeNotes(run,triage,otherRun.triage||{}):{added:{},differing:0},restorable=Object.keys(added).length;
+ if(differing)block.append(node('p',differingNotes(differing)));
+ if(restorable)block.append(action('Restore '+plural(restorable,'triage note')+' from this file',()=>{const message=restoreNotes(otherRun);drawMap();$('.compare h2').focus();status.textContent=message}));
  const show=(text,rows,describe,open)=>{
   if(!rows.length)return;
   const items=rows.slice(0,PAGE_SIZE).map(entry=>{const row=entry.row||entry,line=node('li','');line.append(open?action(issueName(row),()=>go('#module1?area=all&item='+encodeURIComponent(itemKey(row.id)))):node('strong',issueName(row)),node('span',' '+describe(entry)),node('small',' '+row.path+' · '+row.cwe));return line});
@@ -601,7 +655,7 @@ const SVG='http://www.w3.org/2000/svg';
 const svg=(tag,attrs={})=>{const e=document.createElementNS(SVG,tag);Object.entries(attrs).forEach(([k,v])=>e.setAttribute(k,v));return e};
 const REPO_COLORS={finding:'#91f3c5',file:'#7f9cc4'};
 const VULN_COLORS={finding:'#91f3c5',owasp:'#cfbcff',parent:'#7f9cc4',attack:'#eac18a'};
-const VULN_ROLES={finding:'CWE weakness detected in this scan',owasp:'OWASP API Security Top 10 category',parent:'Parent CWE weakness',attack:'CAPEC attack pattern'};
+const VULN_ROLES={finding:'Weakness type of a high-confidence issue',owasp:'OWASP API Security Top 10 category',parent:'Parent CWE weakness',attack:'CAPEC attack pattern'};
 // How to read each link aloud: "app.py imports config.py".
 const RELATION_WORDS={IMPORTS:'imports',CALLS_IN:'calls code in',READS:'reads',WRITES:'writes to',LOADS_CONFIG:'loads settings from',INVOKES_TOOL:'runs a tool in',ROUTES_TO:'sends requests to',EXECUTES:'runs',DEPENDS_ON_MANIFEST:'gets its packages from',REFERENCES:'refers to',CHILD_OF:'is a type of',REFERENCES_WEAKNESS:'includes',EXPLOITS_WEAKNESS:'takes advantage of'};
 const relationWords=type=>label(RELATION_WORDS,type)||'is linked to';
@@ -630,7 +684,6 @@ function layout(nodes,edges,width,height,top,bottom){
  }
 }
 function showNode(d,edges,byId){
- panel.style.left=panel.style.right='';
  if(view==='repo'){
   openPanel('Code map file',d.label,d.id);
   panel.append(node('p',displayFileType(d.language)+(grouped.has(d.id)?' · '+plural(grouped.get(d.id).length,'high-confidence issue'):'')));appendCodeLink(d.id);
@@ -641,6 +694,8 @@ function showNode(d,edges,byId){
   if(d.description)panel.append(node('p',plainLanguage(d.description)+(d.description.length>=320?'…':'')));
   const href=d.kind==='CWE'?'https://cwe.mitre.org/data/definitions/'+d.id.slice(4)+'.html':d.kind==='CAPEC'?'https://capec.mitre.org/data/definitions/'+d.id.slice(6)+'.html':d.kind==='OWASP_API_RISK'?'https://owasp.org/API-Security/editions/2023/en/0x11-t10/':'';
   if(href){const link=node('a','Learn more from the official source ↗');link.href=href;link.target='_blank';link.rel='noopener';panel.append(link)}
+  const found=d.kind==='CWE'?ReviewCore.filterIndex(queueIndex,{query:d.id}).total:0;
+  if(found)panel.append(node('p',''),action('Show '+plural(found,'potential issue')+' in the review queue',()=>go('#module1?area=all&q='+encodeURIComponent(d.id))));
  }
  const related=edges.filter(e=>e.source===d.id||e.target===d.id);
  if(related.length)panel.append(node('h3',plural(related.length,'link')),list(related.map(e=>{
@@ -663,25 +718,35 @@ function drawGraph(query){
   key.append(node('span',data.nodes.length+' of '+data.total_files+' connected files shown'));
  }else key.append(node('span',relationWords('CHILD_OF'),'edge-key'),node('span',relationWords('REFERENCES_WEAKNESS'),'edge-key route'),node('span',relationWords('EXPLOITS_WEAKNESS'),'edge-key data'));
  map.append(key);
- const width=Math.max(640,map.clientWidth-4),height=Math.max(640,map.clientHeight-key.offsetTop-key.offsetHeight-12+map.offsetTop);
+ const width=Math.max(repo?640:940,map.clientWidth-(map.offsetWidth-map.clientWidth?4:20)),height=Math.max(640,map.clientHeight-key.offsetTop-key.offsetHeight-12+map.offsetTop);
  // The same graph at the same size always gets the same layout, so searching can reuse it.
  const cacheKey=[view,repo?activeService:'',width,height].join('|');
  if(!layouts.has(cacheKey)){layout(nodes,edges,width,height,10,30);layouts.set(cacheKey,nodes.map(({x,y})=>[x,y]))}
  layouts.get(cacheKey).forEach(([x,y],i)=>{nodes[i].x=x;nodes[i].y=y});
  const degree=new Map();edges.forEach(e=>[e.source,e.target].forEach(id=>degree.set(id,(degree.get(id)||0)+1)));
+ const radiusOf=d=>Math.min(15,6+(degree.get(d.id)||0)*.9);
+ // Names only for weaknesses found in this scan, and only where they do not touch another label or dot.
+ // Catalog entries keep their official number: a name such as "Injection" could be taken for a finding.
+ if(!repo)nodes.filter(d=>d.role==='finding').forEach(d=>{
+  const name=shortLabel(issueName(d),28),half=text=>text.length*3.5+4,line=other=>other.y+radiusOf(other);
+  const fits=d.x-half(name)>0&&d.x+half(name)<width&&nodes.every(other=>other===d||((Math.abs(other.x-d.x)>half(name)+half(other.label)||Math.abs(line(other)-line(d))>17)
+   &&(Math.abs(other.x-d.x)>half(name)+radiusOf(other)||line(other)<line(d)+3||other.y-radiusOf(other)>line(d)+17)));
+  if(fits)d.label=name;
+ });
  const root=svg('svg',{id:'graph-view',width,height,viewBox:'0 0 '+width+' '+height,role:'group','aria-label':repo?'File connections in '+displayService(activeService):'CWE, CAPEC, and OWASP vulnerability knowledge graph'});
  const lines=edges.map(e=>{const a=byId.get(e.source),b=byId.get(e.target);
   const line=svg('line',{x1:a.x,y1:a.y,x2:b.x,y2:b.y,class:edgeClass(e.type)}),title=svg('title');title.textContent=e.source+' '+relationWords(e.type)+' '+e.target;line.append(title);root.append(line);return line});
  const groups=nodes.map(d=>{
-  const name=repo?d.id:(d.catalogId||d.id)+' · '+d.name,radius=Math.min(15,6+(degree.get(d.id)||0)*.9);
+  const name=repo?d.id:(d.catalogId||d.id)+' · '+d.name,radius=radiusOf(d);
   const g=svg('g',{tabindex:0,role:'button',transform:'translate('+d.x+','+d.y+')','aria-label':name}),title=svg('title'),text=svg('text',{x:0,y:radius+13,'text-anchor':'middle'});
   g.dataset.item=d.id;title.textContent=name;text.textContent=d.label;g.append(title,svg('circle',{r:radius,fill:colors[d.role]}),text);
-  const focus=()=>{const near=new Set([d.id]);edges.forEach(e=>{if(e.source===d.id)near.add(e.target);if(e.target===d.id)near.add(e.source)});
+  const highlight=()=>{const near=new Set([d.id]);edges.forEach(e=>{if(e.source===d.id)near.add(e.target);if(e.target===d.id)near.add(e.source)});
    groups.forEach((other,i)=>other.classList.toggle('dim',!near.has(nodes[i].id)));
-   lines.forEach((line,i)=>line.classList.toggle('dim',edges[i].source!==d.id&&edges[i].target!==d.id));showNode(d,edges,byId)};
-  const pin=()=>{pinned=openItem=d.id;groups.forEach(other=>other.classList.remove('pinned'));g.classList.add('pinned');focus();focusPanel(g);saveAddress()};
-  g.addEventListener('pointerenter',()=>{if(!pinned)focus()});
-  g.addEventListener('focus',()=>{if(!pinned&&!restoringFocus)focus()});
+   lines.forEach((line,i)=>line.classList.toggle('dim',edges[i].source!==d.id&&edges[i].target!==d.id))};
+  const pin=()=>{pinned=openItem=d.id;groups.forEach(other=>other.classList.remove('pinned'));g.classList.add('pinned');highlight();showNode(d,edges,byId);focusPanel(g);saveAddress()};
+  // Pointing at a node or tabbing to it highlights its links. Only choosing it opens the details.
+  ['pointerenter','focus'].forEach(name=>g.addEventListener(name,()=>{if(!pinned)highlight()}));
+  ['pointerleave','blur'].forEach(name=>g.addEventListener(name,()=>{if(!pinned)clearHighlight()}));
   g.addEventListener('click',pin);
   g.addEventListener('keydown',event=>{if(event.key==='Enter'||event.key===' '){event.preventDefault();pin()}});
   if(query&&!matches(query,d.id,d.name||'',d.label,repo?'':issueName(d)||'')){g.dataset.unmatched='';g.classList.add('dim')}
@@ -694,7 +759,7 @@ function drawGraph(query){
 const allButton=action('All areas',()=>{allAreas=true;changeFilter()});
 const serviceButtons=services.map(service=>action(displayService(service),()=>{activeService=service;allAreas=false;changeFilter()}));
 $('#services').append(allButton,...serviceButtons);
-function changeFilter(){search.value='';queuePage=1;drawMap()}
+function changeFilter(){queuePage=1;drawMap()}
 // Include any other result in the data, so every row can be filtered.
 const resultValues=new Set([...Object.keys(STATUS_LABELS),...run.rows.map(row=>row.verification_status)]);
 const addOptions=(select,options)=>options.forEach(([value,text])=>{const option=node('option',text);option.value=value;select.append(option)});
@@ -702,34 +767,39 @@ addOptions(resultFilter,[['','All results'],...[...resultValues].map(value=>[val
 addOptions(triageFilter,[['','Any triage'],['none','Not triaged'],['any','Triaged'],...Object.entries(ReviewCore.TRIAGE_STATUSES).map(([value,text])=>[value,'You: '+text])]);
 [resultFilter,triageFilter].forEach(select=>select.addEventListener('change',()=>{queuePage=1;drawMap()}));
 search.addEventListener('input',()=>{queuePage=1;drawMap()});
-$$('[data-view]').forEach(button=>button.addEventListener('click',()=>go(addressFor(button.dataset.view,button.dataset.view==='replay'?{step:1}:{}))));
+$$('[data-view]').forEach(button=>button.addEventListener('click',()=>go(button.dataset.view==='replay'?addressFor('replay',{step:1}):lastAddress[button.dataset.view]||addressFor(button.dataset.view))));
+$('#clear-filters').addEventListener('click',()=>{go(addressFor(view).replace(/area=[^&]*/,view==='repo'?'$&':'area=all'));search.focus()});
 $('#skip').addEventListener('click',()=>map.focus());
 window.addEventListener('hashchange',showView);
-window.addEventListener('storage',event=>{if(event.key===TRIAGE_KEY)triage=readTriage()||triage});
+window.addEventListener('storage',event=>{if(event.key===TRIAGE_KEY||event.key===null)notesChangedElsewhere()});
 function drawMap(){
  closePanel();map.replaceChildren();map.scrollTop=0;
  const query=search.value.trim().toLowerCase();
- allButton.setAttribute('aria-pressed',String(!query&&allAreas));
- serviceButtons.forEach((button,i)=>button.setAttribute('aria-pressed',String(!(query&&view!=='repo')&&!(allAreas&&view==='module1')&&services[i]===activeService)));
+ allButton.setAttribute('aria-pressed',String(allAreas));
+ serviceButtons.forEach((button,i)=>button.setAttribute('aria-pressed',String(!everyArea()&&services[i]===activeService)));
+ $('#clear-filters').hidden=!(query||(view!=='repo'&&!allAreas&&usesArea(view))||resultFilter.value||triageFilter.value);
+ // On a phone the areas scroll sideways, so keep the chosen one in view.
+ const areas=$('#services'),chosen=areas.querySelector('[aria-pressed=true]');
+ if(chosen)areas.scrollLeft+=chosen.getBoundingClientRect().left-areas.getBoundingClientRect().left-8;
  ({findings:drawIssues,module1:drawQueue,repo:drawGraph,vuln:drawGraph,compare:drawCompare,replay:drawReplay})[view](query);
  saveAddress();
 }
-// Redraw maps only for a new width, and keep the selected item open and the focus where it was. The
+// Redraw graphs only for a new width, and keep the selected item open and the focus where it was. The
 // other views reflow by themselves.
 let drawnWidth=window.innerWidth;
 window.addEventListener('resize',()=>{
  if(window.innerWidth===drawnWidth)return;
  drawnWidth=window.innerWidth;
- if(!['findings','repo','vuln'].includes(view))return;
+ if(!['repo','vuln'].includes(view))return;
  const mapItem=id=>$$('[data-item]').find(item=>item.dataset.item===id);
- const selected=pinned,wasClosed=panel.hidden,inPanel=panel.contains(document.activeElement);
+ const selected=pinned,inPanel=panel.contains(document.activeElement);
  const control=document.activeElement,focusedId=control.closest('[data-item]')?.dataset.item;
  drawMap();
  const target=selected&&mapItem(selected);
  if(target)target.dispatchEvent(new MouseEvent('click'));
  if(inPanel)return;
  const returnTo=focusedId?mapItem(focusedId):control;
- if(returnTo&&returnTo.isConnected){restoringFocus=wasClosed;returnTo.focus({preventScroll:true});restoringFocus=false}
+ if(returnTo&&returnTo.isConnected)returnTo.focus({preventScroll:true});
 });
 $('#count-high').textContent=highRows.length;
 $('#count-potential').textContent=run.rows.length;

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import ast
+import bisect
 import hashlib
 import json
 import os
@@ -8,9 +9,9 @@ import posixpath
 import re
 import sys
 from collections import defaultdict
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
-from itertools import pairwise
+from itertools import islice, pairwise, takewhile
 from pathlib import Path, PurePosixPath
 from typing import Any, Literal
 from uuid import UUID, uuid5
@@ -26,7 +27,14 @@ from sentinel.contracts import (
     RepositorySnapshot,
     UnresolvedReference,
 )
-from sentinel.signals import extract_signals, is_test_path, signal_names
+from sentinel.secrets import redact_text
+from sentinel.signals import (
+    SignalHit,
+    extract_signals,
+    is_test_path,
+    signal_names,
+    strip_comments,
+)
 
 NAMESPACE = UUID("6d74e78a-b9ca-4aae-bc64-16f98b891f50")
 IGNORE_DIRS = {
@@ -40,10 +48,24 @@ IGNORE_DIRS = {
     ".mypy_cache",
     ".pytest_cache",
     ".ruff_cache",
-    "dist",
-    "build",
-    "vendor",
+    # Sentinel's own saved work. Reading it back would change the repository digest on every run,
+    # so a repeated scan of the current folder would never find what it already paid for.
+    ".sentinel",
 }
+# Usually generated or third-party code. Skipped, but the scan says so: some projects keep their
+# own source here.
+SKIPPED_CODE_DIRS = {"dist", "build", "vendor"}
+# Files that exist to hold credentials: listed, never read.
+_SECRET_FILE = re.compile(
+    r"^(?:\.env(?:\..+)?|.+\.env|.+\.(?:pem|key|p12|pfx|jks|keystore)|id_(?:rsa|dsa|ecdsa|ed25519))$",
+    re.I,
+)
+_SECRET_FILE_TEMPLATE = re.compile(r"\.(?:example|sample|template|dist|defaults?)(?:\.env)?$", re.I)
+# The only string literals that rules look for. Others are not stored: they can hold credentials.
+RULE_STRING_LITERALS = frozenset({"__all__"})
+# Limits for one file's pattern matching, so a hostile file cannot stall the scan.
+MAX_PATTERN_CHARS = 500_000
+MAX_CALL_IMPORTS = 200
 MANIFEST_NAMES = {
     "pyproject.toml",
     "requirements.txt",
@@ -101,25 +123,31 @@ LANGUAGE_ECOSYSTEM = {
     "java": "jvm",
     "rust": "rust",
 }
-JS_EXTENSIONS = (".js", ".jsx", ".ts", ".tsx")
+JS_EXTENSIONS = (".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs", ".mts", ".cts")
+# TypeScript source imports the compiled name: './b.js' is b.ts on disk.
+TS_SOURCES = {".js": (".ts", ".tsx"), ".jsx": (".tsx",), ".mjs": (".mts",), ".cjs": (".cts",)}
 HTTP_METHOD_NAMES = {"get", "post", "put", "delete", "patch"}
 ROUTE_DECORATOR_NAMES = HTTP_METHOD_NAMES | {"route", "api_view"}
 # Path parameters: Django/Flask <int:pk>, regex (?P<pk>...), OpenAPI/Spring/mux {id}, Express/gin :id
 _ROUTE_PARAM = re.compile(r"<(?:\w+:)?(\w+)>|\(\?P<(\w+)>|\{(\w+)(?::[^}]*)?\}|(?:^|/):(\w+)")
 _JAVA_IMPORT = re.compile(r"(?m)^[ \t]*import[ \t]+(static[ \t]+)?([A-Za-z_][\w.]*?)(\.\*)?[ \t]*;")
-_JAVA_MAPPING = re.compile(r"@(Get|Post|Put|Delete|Patch|Request)Mapping\b(?:\s*\(([^)]*)\))?")
+_JAVA_MAPPING = re.compile(
+    r"@(Get|Post|Put|Delete|Patch|Request)Mapping\b(?:\s*\(([^)]{0,2000})\))?"
+)
 _JAVA_CONTROLLER = re.compile(r"@(?:Rest)?Controller\b")
-_GO_IMPORT_BLOCK = re.compile(r"(?ms)^import[ \t]*\((.*?)^\)")
+_GO_IMPORT_BLOCK = re.compile(r"(?m)^import[ \t]*\(")
 _GO_IMPORT_SINGLE = re.compile(r'(?m)^import[ \t]+(?:[\w.]+[ \t]+)?"([^"]+)"')
 _GO_IMPORT_SPEC = re.compile(r'(?m)^[ \t]*(?:[\w.]+[ \t]+)?"([^"]+)"')
 _GO_ROUTE = re.compile(
-    r"\.\s*(HandleFunc|Handle|GET|POST|PUT|DELETE|PATCH|Get|Post|Put|Delete|Patch)\s*\(\s*\"([^\"]*)\""
+    # Header.Get("Authorization") and viper.Get("db.host") are lookups; a route starts with "/".
+    r"\.\s*(HandleFunc|Handle|GET|POST|PUT|DELETE|PATCH|(?:Get|Post|Put|Delete|Patch)(?=\s*\(\s*\"/))"
+    r"\s*\(\s*\"([^\"]*)\""
 )
 _GO_COMPOSITE = re.compile(r"\b(bson\.[MDAE])\s*\{")
 _GO_MODULE = re.compile(r"(?m)^module[ \t]+(\S+)")
 # Qualified call names (`http.Get(`, `restTemplate.exchange(`); a chained `.setSigningKey(` after
 # `)` is captured on its own. Annotations (`@GetMapping(`) are excluded.
-_CALL_NAME = re.compile(r"(?<![\w@$])([A-Za-z_]\w*(?:[ \t]*\.[ \t]*[A-Za-z_]\w*)*)[ \t]*\(")
+_CALL_NAME = re.compile(r"(?<![\w@$])([A-Za-z_]\w*(?:[ \t]*\.[ \t]*[A-Za-z_]\w*){0,12})[ \t]*\(")
 _NON_CALL_WORDS = {
     # Java and Go control keywords and builtins that look like calls to the regex.
     "if", "for", "while", "switch", "catch", "synchronized", "return", "new", "super", "this",
@@ -142,6 +170,7 @@ _PATH_TOKEN = re.compile(
     r"(?<![\w/.:@-])((?:\.{1,2}/|/)?(?:[\w.-]+/)*"
     rf"(?:[\w-][\w.-]*\.(?:{_PATH_EXTENSIONS})|Dockerfile(?:\.[\w-]+)?))(?![\w/-])"
 )
+_URL = re.compile(r"\b\w{1,30}://\S+")
 _QUOTED = re.compile(r"\"([^\"\n]{3,200})\"|'([^'\n]{3,200})'")
 _EXEC_LINE = re.compile(
     r"^\s*(?:RUN|CMD|ENTRYPOINT)\b|\b(?:run|command|entrypoint|script)\s*:", re.I
@@ -150,13 +179,18 @@ MAX_PATH_REFERENCES = 40
 MAX_PATH_SCAN_BYTES = 200_000
 MAX_CALL_TARGETS = 8
 _JS_IMPORT_NAMES = re.compile(
-    r"import\s+(?:(\w+)\s*,?\s*)?(?:\{([^}]*)\}\s*)?(?:\*\s+as\s+(\w+)\s*)?from\s*['\"](\.[^'\"]+)['\"]"
-    r"|(?:const|let|var)\s+(?:(\w+)|\{([^}]*)\})\s*=\s*require\(\s*['\"](\.[^'\"]+)['\"]\s*\)"
+    r"import\s++(?:(\w++)\s*+,?+\s*+)?(?:\{([^}]{0,2000})\}\s*+)?(?:\*\s++as\s++(\w++)\s*+)?"
+    r"from\s*+['\"](\.[^'\"\n]+)['\"]"
+    r"|(?:const|let|var)\s++(?:(\w++)|\{([^}]{0,2000})\})\s*+=\s*+"
+    r"require\(\s*+['\"](\.[^'\"\n]+)['\"]\s*+\)"
 )
 _GO_IMPORT_ALIASED = re.compile(
     r'(?m)^[ \t]*(?:import[ \t]+)?(?:([\w.]+)[ \t]+)?"([^"]+)"[ \t]*\r?$'
 )
 _GO_FUNC = re.compile(r"(?m)^func\s+(?:\([^)]*\)\s*)?([A-Za-z_]\w*)\s*[(\[]")
+
+
+_JS_USE = re.compile(r"(?<![\w.$])([A-Za-z_$][\w$]*)\s*[.(]|<([A-Za-z_$][\w$]*)[\s/>]")
 
 
 def _path_references(
@@ -173,11 +207,11 @@ def _path_references(
     found: dict[str, tuple[str, int]] = {}
     for number, line in enumerate(text.splitlines(), 1):
         if "://" in line and source_code:
-            line = re.sub(r"\w+://\S+", " ", line)
+            line = _URL.sub(" ", line)
         chunks = (
             [group for match in _QUOTED.finditer(line) for group in match.groups() if group]
             if source_code
-            else [re.sub(r"\w+://\S+", " ", line)]
+            else [_URL.sub(" ", line)]
         )
         executes = shell or bool(_EXEC_LINE.search(line))
         for chunk in chunks:
@@ -192,7 +226,12 @@ def _path_references(
 
 def _js_call_references(text: str) -> list[tuple[str, str, int]]:
     """Relative JS/TS imports whose imported names are actually used (called or rendered)."""
-    lines = text.splitlines()
+    # First line that uses each name, found in one pass over the file.
+    used: dict[str, int] = {}
+    for number, content in enumerate(text.splitlines(), 1):
+        if not re.search(r"\bimport\b|\brequire\s*\(", content):
+            for use in _JS_USE.finditer(content):
+                used.setdefault(use.group(1) or use.group(2), number)
     refs: list[tuple[str, str, int]] = []
     for match in _JS_IMPORT_NAMES.finditer(text):
         default, named, namespace, module, required, destructured, required_module = match.groups()
@@ -204,16 +243,7 @@ def _js_call_references(text: str) -> list[tuple[str, str, int]]:
                 if re.fullmatch(r"[A-Za-z_$][\w$]*", name or ""):
                     names.append(name)
         for name in names:
-            usage = re.compile(rf"(?<![\w.$]){re.escape(name)}\s*[.(]|<{re.escape(name)}[\s/>]")
-            line = next(
-                (
-                    number
-                    for number, content in enumerate(lines, 1)
-                    if usage.search(content)
-                    and not re.search(r"\bimport\b|\brequire\s*\(", content)
-                ),
-                None,
-            )
+            line = used.get(name)
             if line is not None:
                 refs.append((target, "js_call", line))
                 break
@@ -223,16 +253,24 @@ def _js_call_references(text: str) -> list[tuple[str, str, int]]:
 def _java_call_references(text: str, imports: list[tuple[str, int]]) -> list[tuple[str, str, int]]:
     """Imported types that are constructed, called statically, or called through a variable."""
     refs: list[tuple[str, str, int]] = []
-    for qualified, _ in imports:
-        name = re.escape(qualified.rsplit(".", 1)[-1])
-        patterns = [rf"\bnew\s+{name}\s*[(<]", rf"(?<![\w.]){name}\s*\.\s*\w+\s*\("]
-        for variable in set(
-            re.findall(rf"(?<![\w.]){name}(?:<[^>;()]*>)?\s+([a-z_]\w*)\s*[;=,)]", text)
-        ):
-            patterns.append(rf"(?<![\w.]){re.escape(variable)}\s*\.\s*\w+\s*\(")
-        offsets = [found.start() for pattern in patterns if (found := re.search(pattern, text))]
+    line_of = _line_finder(text)
+    # Where each name is first called through, and each type first constructed: one pass for all.
+    called: dict[str, int] = {}
+    for found in re.finditer(r"(?<![\w.])([A-Za-z_]\w*)\s*+\.\s*+\w++\s*+\(", text):
+        called.setdefault(found[1], found.start())
+    created: dict[str, int] = {}
+    for found in re.finditer(r"\bnew\s++(\w++)\s*+[(<]", text):
+        created.setdefault(found[1], found.start())
+    for qualified, _ in imports[:MAX_CALL_IMPORTS]:
+        name = qualified.rsplit(".", 1)[-1]
+        variables = re.findall(
+            rf"(?<![\w.]){re.escape(name)}(?:<[^>;()]*>)?\s+([a-z_]\w*)\s*[;=,)]", text
+        )
+        offsets = [called[item] for item in {name, *variables} if item in called]
+        if name in created:
+            offsets.append(created[name])
         if offsets:
-            refs.append((qualified, "java_call", _line_of(text, min(offsets))))
+            refs.append((qualified, "java_call", line_of(min(offsets))))
     return refs
 
 
@@ -243,6 +281,10 @@ SOURCE_LANGUAGES = {
     ".jsx": "javascript",
     ".ts": "typescript",
     ".tsx": "typescript",
+    ".mjs": "javascript",
+    ".cjs": "javascript",
+    ".mts": "typescript",
+    ".cts": "typescript",
     ".java": "java",
     ".go": "go",
     ".rs": "rust",
@@ -274,6 +316,8 @@ class _PythonFacts(ast.NodeVisitor):
         # Local name -> module reference it binds (`from . import views` binds views -> ".views").
         self.aliases: dict[str, str] = {}
         self.calls: set[str] = set()
+        # Dotted modules bound by `import pkg.db`, used as `pkg.db.run()`.
+        self.dotted: set[str] = set()
         # Imported module reference -> first line where something from it is called.
         self.call_refs: dict[str, int] = {}
         self.strings: set[str] = set()
@@ -295,6 +339,8 @@ class _PythonFacts(ast.NodeVisitor):
             else:
                 root = alias.name.split(".")[0]
                 self.aliases[root] = root
+                if root != alias.name:
+                    self.dotted.add(alias.name)
         self.generic_visit(node)
 
     def visit_ImportFrom(self, node: ast.ImportFrom) -> None:
@@ -354,7 +400,11 @@ class _PythonFacts(ast.NodeVisitor):
         name = _call_name(node.func)
         if name:
             self.calls.add(name)
-            imported = self.aliases.get(name.split(".")[0])
+            parts = name.split(".")
+            prefixes = (".".join(parts[:end]) for end in range(len(parts) - 1, 1, -1))
+            imported = next(
+                (item for item in prefixes if item in self.dotted), self.aliases.get(parts[0])
+            )
             if imported:
                 self.call_refs.setdefault(imported, node.lineno)
             for keyword in node.keywords:
@@ -440,8 +490,10 @@ def _route_params(paths: Iterable[str]) -> list[str]:
     )
 
 
-def _line_of(text: str, offset: int) -> int:
-    return text.count("\n", 0, offset) + 1
+def _line_finder(text: str) -> Callable[[int], int]:
+    """Map character offsets to line numbers without rescanning the text for each one."""
+    breaks = [match.start() for match in re.finditer("\n", text)]
+    return lambda offset: bisect.bisect_left(breaks, offset) + 1
 
 
 def _call_symbols(text: str) -> list[str]:
@@ -503,10 +555,10 @@ def _classify(path: PurePosixPath) -> tuple[AssetType, str | None]:
 def _parse_python(text: str) -> _ParseFacts:
     try:
         tree = ast.parse(text)
-    except (SyntaxError, ValueError) as exc:
-        return _ParseFacts(parse_error=str(exc))
-    visitor = _PythonFacts()
-    visitor.visit(tree)
+        visitor = _PythonFacts()
+        visitor.visit(tree)
+    except (SyntaxError, ValueError, RecursionError, MemoryError) as exc:
+        return _ParseFacts(parse_error=str(exc) or type(exc).__name__)
     calls = sorted(visitor.calls)
     features: dict[str, Any] = {
         "api_symbols": calls,
@@ -516,7 +568,7 @@ def _parse_python(text: str) -> _ParseFacts:
         "route_params": _route_params(visitor.route_paths),
         "http_handlers": sorted(visitor.http_handlers)[:100],
         "has_functions": visitor.has_functions,
-        "string_literals": sorted(visitor.strings)[:100],
+        "string_literals": sorted(visitor.strings & RULE_STRING_LITERALS),
         "tls_verification_disabled": visitor.tls_verification_disabled,
         "jwt_signature_verification_disabled": visitor.jwt_signature_verification_disabled,
     }
@@ -531,10 +583,11 @@ def _parse_python(text: str) -> _ParseFacts:
 
 def _parse_java(text: str) -> _ParseFacts:
     refs: list[tuple[str, str, int]] = []
+    line_of = _line_finder(text)
     for match in _JAVA_IMPORT.finditer(text):
         static, name, wildcard = match.groups()
         kind = "java_static_import" if static else "java_import"
-        refs.append((f"{name}.*" if wildcard else name, kind, _line_of(text, match.start())))
+        refs.append((f"{name}.*" if wildcard else name, kind, line_of(match.start())))
     refs.extend(
         _java_call_references(
             text,
@@ -566,19 +619,22 @@ def _parse_java(text: str) -> _ParseFacts:
 
 def _parse_go(text: str) -> _ParseFacts:
     refs: list[tuple[str, str, int]] = []
-    for block in _GO_IMPORT_BLOCK.finditer(text):
-        for spec in _GO_IMPORT_SPEC.finditer(block.group(1)):
-            refs.append(
-                (spec.group(1), "go_import", _line_of(text, block.start(1) + spec.start(1)))
-            )
+    line_of = _line_finder(text)
+    position = 0
+    while block := _GO_IMPORT_BLOCK.search(text, position):
+        position = text.find("\n)", block.end() - 1)
+        if position < 0:
+            break
+        for spec in _GO_IMPORT_SPEC.finditer(text, block.end(), position + 1):
+            refs.append((spec.group(1), "go_import", line_of(spec.start(1))))
     for match in _GO_IMPORT_SINGLE.finditer(text):
-        refs.append((match.group(1), "go_import", _line_of(text, match.start())))
-    for match in _GO_IMPORT_ALIASED.finditer(text):
+        refs.append((match.group(1), "go_import", line_of(match.start())))
+    for match in islice(_GO_IMPORT_ALIASED.finditer(text), MAX_CALL_IMPORTS):
         alias, package = match.groups()
         alias = alias if alias and alias not in {"_", "."} else package.rsplit("/", 1)[-1]
         called: dict[str, int] = {}
         for call in re.finditer(rf"(?<![\w.]){re.escape(alias)}\.([A-Z]\w*)\s*\(", text):
-            called.setdefault(call.group(1), _line_of(text, call.start()))
+            called.setdefault(call.group(1), line_of(call.start()))
         refs.extend(
             (f"{package}#{function}", "go_call", line)
             for function, line in list(called.items())[:MAX_CALL_TARGETS]
@@ -597,7 +653,7 @@ def _parse_go(text: str) -> _ParseFacts:
         "request_body_binding": bool(
             re.search(
                 r"\.(?:ShouldBindJSON|BindJSON|ShouldBind)\s*\(|"
-                r"json\.NewDecoder\([^)]*\.Body\)\s*\.\s*Decode\s*\(",
+                r"json\.NewDecoder\([^)]{0,200}\.Body\)\s*\.\s*Decode\s*\(",
                 text,
             )
         ),
@@ -606,6 +662,8 @@ def _parse_go(text: str) -> _ParseFacts:
 
 
 def _parse_text(path: PurePosixPath, text: str, language: str | None) -> _ParseFacts:
+    if language in {"java", "go", "javascript", "typescript"}:
+        text = strip_comments(text, language)  # a commented-out import is not a relationship
     facts = _parse_language(path, text, language)
     node_type, _ = _classify(path)
     lockfile = path.name.lower().endswith((".lock", "-lock.json", "-lock.yaml", ".sum"))
@@ -639,7 +697,7 @@ def _parse_language(path: PurePosixPath, text: str, language: str | None) -> _Pa
     if language in {"javascript", "typescript"}:
         for line_no, line in enumerate(text.splitlines(), 1):
             for match in re.finditer(
-                r"(?:from\s+|require\(|import\s*\()\s*['\"]([^'\"]+)['\"]", line
+                r"(?:\bfrom\s*+|\brequire\(\s*+|\bimport\s*+(?:\(\s*+)?)['\"]([^'\"]+)['\"]", line
             ):
                 refs.append((match.group(1), "js_import", line_no))
         refs.extend(_js_call_references(text))
@@ -659,7 +717,7 @@ def _parse_language(path: PurePosixPath, text: str, language: str | None) -> _Pa
         )
     elif path.suffix.lower() in {".yaml", ".yml", ".json", ".toml"}:
         features["config_keys"] = sorted(
-            set(re.findall(r"(?m)^\s*([A-Za-z_][\w.-]*)\s*[:=]", text))
+            set(re.findall(r"(?m)^[ \t]*([A-Za-z_][\w.-]*)[ \t]*[:=]", text))
         )[:200]
     return _ParseFacts(features=features, references=refs)
 
@@ -824,6 +882,14 @@ class _Resolver:
         roots = [source_dir]
         while roots[-1]:
             roots.append(posixpath.dirname(roots[-1]))
+        if (
+            source_dir
+            and module.split(".")[0] in sys.stdlib_module_names
+            and posixpath.join(source_dir, "__init__.py") in self.paths
+        ):
+            # Inside a package `import logging` is the standard library, never app/logging.py. Any
+            # other name can be a neighbor: `python app/main.py` puts app/ on the import path.
+            roots = roots[1:]
         for attempt in attempts:
             package = attempt.split(".")[0]
             for root in roots:
@@ -852,8 +918,10 @@ class _Resolver:
         base = _normalize(posixpath.join(posixpath.dirname(source), reference))
         if base is None:
             return (), "unresolved_local_reference"
+        stem, suffix = posixpath.splitext(base)
         candidates = (
             base,
+            *(f"{stem}{extension}" for extension in TS_SOURCES.get(suffix, ())),
             *(f"{base}{extension}" for extension in JS_EXTENSIONS),
             *(f"{base}/index{extension}" for extension in JS_EXTENSIONS),
         )
@@ -875,10 +943,21 @@ class _Resolver:
             if len(matches) == 1:
                 return (matches[0],), "java_package_resolution"
             if len(matches) > 1:
-                shared = [len(posixpath.commonprefix([source, match])) for match in matches]
+                # Same class in several modules: the one in the source file's own module. Whole
+                # folders are compared, or order/ would prefer order-common/ to billing/.
+                own = source.split("/")
+                shared = [
+                    sum(
+                        1
+                        for _ in takewhile(
+                            lambda pair: pair[0] == pair[1], zip(own, other, strict=False)
+                        )
+                    )
+                    for other in (match.split("/") for match in matches)
+                ]
                 best = max(shared)
-                if shared.count(best) == 1:
-                    return (matches[shared.index(best)],), "java_package_resolution"
+                if best and shared.count(best) == 1:
+                    return (matches[shared.index(best)],), "java_nearest_module"
                 return (), "ambiguous_java_reference"
         if "/".join(segments[:2]) in self.java_prefixes:
             return (), "unresolved_local_reference"
@@ -908,6 +987,25 @@ def _path_edge_type(kind: str, target: Asset) -> EdgeType:
     return EdgeType.READS
 
 
+def is_secret_file(path: str) -> bool:
+    """Whether a file exists to hold credentials. Such files are listed but never read."""
+    name = posixpath.basename(path)
+    return bool(_SECRET_FILE.match(name)) and not _SECRET_FILE_TEMPLATE.search(name)
+
+
+def _listing(what: str, paths: list[str], shown: int = 10) -> str:
+    names = ", ".join(paths[:shown])
+    more = f" and {len(paths) - shown} more" if len(paths) > shown else ""
+    return f"{what}: {names}{more}"
+
+
+@dataclass(frozen=True)
+class _FileContent:
+    size: int
+    digest: str
+    data: bytes
+
+
 class RepositoryExtractor:
     def __init__(self, *, max_files: int = 20_000, max_file_bytes: int = 5_000_000) -> None:
         self.max_files = max_files
@@ -922,56 +1020,89 @@ class RepositoryExtractor:
         acquisition_mode: Literal[
             "LOCAL_READ_ONLY", "API_ONLY", "PINNED_CLONE", "METADATA_ONLY"
         ] = "LOCAL_READ_ONLY",
+        exclude: Iterable[Path] = (),
+        omitted: Iterable[str] = (),
     ) -> RepositoryAssetGraph:
+        """Build the file inventory and parser graph.
+
+        `exclude` names files to leave out, such as this scan's own output. `omitted` describes
+        files that were already left out before extraction. Everything left out is reported in the
+        snapshot warnings, because "no issue found" is misleading for a file nobody read.
+        """
         root_input = Path(source).resolve()
         root = root_input.parent if root_input.is_file() else root_input
         if not root_input.exists():
             raise FileNotFoundError(root_input)
-        files = [root_input] if root_input.is_file() else list(self._files(root))
-        partial = len(files) > self.max_files
-        files = files[: self.max_files]
+        skipped_dirs: list[str] = []
+        excluded = {Path(item).resolve() for item in exclude}
+        found = (
+            [root_input]
+            if root_input.is_file()
+            else [item for item in self._files(root, skipped_dirs) if item not in excluded]
+        )
+        notes = list(omitted)
+        if len(found) > self.max_files:
+            notes.append(f"file limit reached: {len(found) - self.max_files} files were left out")
+        files: list[tuple[Path, _FileContent]] = []
+        unreadable: list[str] = []
+        for file_path in found[: self.max_files]:
+            try:
+                files.append((file_path, self._read(file_path)))
+            except (OSError, MemoryError):
+                unreadable.append(file_path.relative_to(root).as_posix())
+        if unreadable:
+            notes.append(_listing("could not be read", unreadable))
+        partial = bool(notes)
+        too_long: list[str] = []
+        failed: list[str] = []
         repo_id = uuid5(NAMESPACE, repository_identity or str(root))
         snapshot_seed = pinned_commit_sha or self._snapshot_seed(root, files)
         snapshot_id = uuid5(NAMESPACE, f"{repo_id}:{snapshot_seed}")
-        warnings = ("file limit reached",) if partial else ()
-        snapshot = RepositorySnapshot(
-            snapshot_id=snapshot_id,
-            repo_id=repo_id,
-            source=str(root_input),
-            commit_sha=snapshot_seed,
-            acquisition_mode=acquisition_mode,
-            partial=partial,
-            warnings=warnings,
-        )
         assets: list[Asset] = []
         evidence: list[EvidenceRef] = []
         parse_facts: dict[str, _ParseFacts] = {}
-        for file_path in files:
+        for file_path, content in files:
             rel = file_path.relative_to(root).as_posix()
             node_type, language = _classify(PurePosixPath(rel))
-            raw = file_path.read_bytes()
-            digest = _sha(raw)
-            binary = b"\x00" in raw[:8192] or node_type in {
+            digest = content.digest
+            binary = b"\x00" in content.data[:8192] or node_type in {
                 AssetType.DATABASE_FILE,
                 AssetType.BINARY_ASSET,
                 AssetType.MODEL_ARTIFACT,
             }
-            too_large = len(raw) > self.max_file_bytes
-            text = ""
+            too_large = content.size > self.max_file_bytes
+            secret = is_secret_file(rel)
+            if too_large and not binary:
+                too_long.append(rel)
+            text = scanned = ""
+            hits: list[SignalHit] = []
             facts = _ParseFacts()
-            if not binary and not too_large:
-                text = raw.decode("utf-8", errors="replace")
+            if not binary and not too_large and not secret:
+                text = content.data.decode("utf-8-sig", errors="replace")
+                scanned = text
+                if len(text) > MAX_PATTERN_CHARS and language != "python":
+                    # At a line end, unless the whole start is one line, as in a .min.js file.
+                    end = text.rfind("\n", 0, MAX_PATTERN_CHARS) + 1
+                    scanned = text[: end or MAX_PATTERN_CHARS]
+                    too_long.append(rel)
                 # Parse empty files too: an empty __init__.py has observed features (no routes,
                 # no calls). Leaving them absent would make every rule report "unknown".
-                facts = _parse_text(PurePosixPath(rel), text, language)
+                try:
+                    facts = _parse_text(PurePosixPath(rel), scanned, language)
+                    hits = extract_signals(rel, scanned, language) if scanned else []
+                except (RecursionError, MemoryError, ValueError) as exc:
+                    facts = _ParseFacts(parse_error=str(exc) or type(exc).__name__)
+                if facts.parse_error:
+                    failed.append(rel)
+            if secret:
+                facts.features["secret_file"] = True
             facts.features.update(
                 {
                     "file_role": node_type.value.lower(),
                     "entrypoint": bool(facts.features.get("has_route")),
-                    "size_bytes": len(raw),
+                    "size_bytes": content.size,
                 }
             )
-            hits = extract_signals(rel, text, language) if text else []
             facts.features["security_signals"] = signal_names(hits)
             facts.features["is_test"] = is_test_path(rel)
             signal_evidence: dict[str, list[str]] = {}
@@ -987,18 +1118,20 @@ class RepositoryExtractor:
                         end_line=hit.line,
                         content_sha256=digest,
                         assertion_origin="observed",
-                        summary=f"{hit.name} at {rel}:{hit.line}: {hit.excerpt}",
+                        summary=redact_text(f"{hit.name} at {rel}:{hit.line}: {hit.excerpt}"),
                     )
                 )
             facts.features["signal_evidence"] = signal_evidence
             parse_facts[rel] = facts
             status = (
                 CoverageState.METADATA_ONLY
-                if binary or too_large
+                if binary or too_large or secret
                 else CoverageState.ERROR
                 if facts.parse_error
                 else CoverageState.SUPPORTED_FULL
-                if language in {"python", "javascript", "typescript", "sql", "yaml", "json", "toml"}
+                if len(scanned) == len(text)
+                and language
+                in {"python", "javascript", "typescript", "sql", "yaml", "json", "toml"}
                 else CoverageState.SUPPORTED_PARTIAL
             )
             evidence_id = _stable_id("ev", snapshot_id, rel, digest)
@@ -1021,14 +1154,29 @@ class RepositoryExtractor:
                     node_type=node_type,
                     language=language,
                     content_sha256=digest,
-                    size_bytes=len(raw),
-                    line_count=None if binary else text.count("\n") + (1 if text else 0),
+                    size_bytes=content.size,
+                    line_count=None if binary or too_large or secret else len(text.splitlines()),
                     is_binary=binary,
                     parser_status=status,
                     features=facts.features,
                     evidence_refs=(evidence_id,),
                 )
             )
+        if too_long:
+            notes.append(_listing("too large to parse fully", too_long))
+        if failed:
+            notes.append(_listing("could not be parsed", failed))
+        if skipped_dirs:
+            notes.append(_listing("folders skipped as generated or third-party", skipped_dirs))
+        snapshot = RepositorySnapshot(
+            snapshot_id=snapshot_id,
+            repo_id=repo_id,
+            source=str(root_input),
+            commit_sha=snapshot_seed,
+            acquisition_mode=acquisition_mode,
+            partial=partial or bool(too_long or failed),
+            warnings=tuple(notes),
+        )
         path_to_asset = {asset.path: asset for asset in assets}
         edges, unresolved, edge_evidence = self._edges(snapshot, path_to_asset, parse_facts)
         evidence.extend(edge_evidence)
@@ -1045,21 +1193,35 @@ class RepositoryExtractor:
             digest=_sha(json.dumps(graph_material, sort_keys=True)),
         )
 
-    def _files(self, root: Path) -> Iterable[Path]:
+    def _files(self, root: Path, skipped_dirs: list[str]) -> Iterable[Path]:
         for current, dirs, names in os.walk(root, followlinks=False):
-            dirs[:] = sorted(
-                d for d in dirs if d not in IGNORE_DIRS and not (Path(current) / d).is_symlink()
+            here = Path(current)
+            # A Windows junction is a link too, and can point outside the repository.
+            real = [d for d in dirs if not (here / d).is_symlink() and not (here / d).is_junction()]
+            skipped_dirs.extend(
+                (here / d).relative_to(root).as_posix()
+                for d in sorted(real)
+                if d in SKIPPED_CODE_DIRS
             )
+            dirs[:] = sorted(d for d in real if d not in IGNORE_DIRS | SKIPPED_CODE_DIRS)
             for name in sorted(names):
                 path = Path(current) / name
                 if not path.is_symlink() and path.is_file():
                     yield path
 
-    def _snapshot_seed(self, root: Path, files: list[Path]) -> str:
-        material = []
-        for path in files:
-            rel = path.relative_to(root).as_posix()
-            material.append((rel, _sha(path.read_bytes())))
+    def _read(self, path: Path) -> _FileContent:
+        """Size, digest and bytes of one file. Files over the size limit keep only their start."""
+        size = path.stat().st_size
+        if size > self.max_file_bytes:
+            with path.open("rb") as handle:
+                digest = hashlib.file_digest(handle, "sha256").hexdigest()
+                handle.seek(0)
+                return _FileContent(size, digest, handle.read(8192))
+        data = path.read_bytes()
+        return _FileContent(len(data), _sha(data), data)
+
+    def _snapshot_seed(self, root: Path, files: list[tuple[Path, _FileContent]]) -> str:
+        material = [(path.relative_to(root).as_posix(), item.digest) for path, item in files]
         return _sha(json.dumps(material, sort_keys=True))[:40]
 
     def _edges(

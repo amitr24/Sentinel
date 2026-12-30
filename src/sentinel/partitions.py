@@ -9,12 +9,17 @@ are pooled into one supporting partition so configuration and deployment files a
 from __future__ import annotations
 
 import posixpath
+from collections import Counter
 from dataclasses import dataclass
 
-from sentinel.contracts import AssetType, RepositoryAssetGraph
+from sentinel.contracts import Asset, AssetType, RepositoryAssetGraph
 
 SUPPORTING_PARTITION = "(supporting)"
 ROOT_PARTITION = "(root)"
+# One request lists a partition's files and parser hints, and must leave room for the leads and the
+# specialists' reviews. A request that is too long is refused, on every rerun again.
+MAX_LISTING_CHARS = 130_000
+FILE_CHARS, HINT_CHARS = 100, 45  # one listed file, besides its path, and one listed hint
 
 
 @dataclass(frozen=True)
@@ -129,7 +134,35 @@ def partition_assets(
             )
     if supporting:
         partitions.append(Partition(SUPPORTING_PARTITION, frozenset(supporting), 0))
-    return tuple(partitions)
+    return tuple(piece for item in partitions for piece in split_if_large(item, graph))
+
+
+def split_if_large(
+    partition: Partition, graph: RepositoryAssetGraph, *, max_chars: int = MAX_LISTING_CHARS
+) -> tuple[Partition, ...]:
+    """Cut a partition whose file list would not fit one request into runs of neighboring paths."""
+    hints = Counter(edge.source_asset_id for edge in graph.edges)
+    parts: list[list[Asset]] = [[]]
+    size = 0
+    for asset in sorted(graph.assets, key=lambda item: item.path):
+        if asset.asset_id not in partition:
+            continue
+        weight = len(asset.path) + FILE_CHARS + HINT_CHARS * hints[asset.asset_id]
+        if parts[-1] and size + weight > max_chars:
+            parts.append([])
+            size = 0
+        parts[-1].append(asset)
+        size += weight
+    if len(parts) == 1:
+        return (partition,)
+    return tuple(
+        Partition(
+            f"{partition.partition_id} part {number} of {len(parts)}",
+            frozenset(asset.asset_id for asset in part),
+            sum(asset.node_type is AssetType.SOURCE_FILE for asset in part),
+        )
+        for number, part in enumerate(parts, 1)
+    )
 
 
 def whole_repository(graph: RepositoryAssetGraph) -> Partition:

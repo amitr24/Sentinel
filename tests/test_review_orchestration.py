@@ -44,7 +44,8 @@ def scripted(sample_graph, tmp_path, monkeypatch):
     calls, packets, script, telemetry = [], [], {}, RunTelemetry()
     toolboxes = []
 
-    def invoke(agent, payload, stage):
+    def invoke(make_agent, payload, stage):
+        agent = make_agent()
         # The supervisor's tools belong to its specialists; the second reviewer has its own.
         tools = agent["tools"] or agent["subagents"][0]["tools"]
         toolbox = tools[0].func.__self__
@@ -175,6 +176,24 @@ def test_second_reviewer_cannot_cite_what_it_did_not_open(scripted, reference):
     scripted.script |= {
         FIRST: scripted.decide("strongly_supported"),
         SECOND: scripted.second("supported", "shown", also=(reference,)),
+        f"{SECOND}:repair": scripted.second("supported", "shown", also=(reference,)),
+    }
+    finding = scripted.run()
+    assert finding.verification_status.value == "inconclusive"
+    assert finding.independent_verdict == "not_shown"
+    assert scripted.calls == [FIRST, SECOND, f"{SECOND}:repair"]
+
+
+def test_what_only_the_first_reviewer_read_does_not_count_for_the_second(scripted):
+    def from_the_first(toolbox):
+        reference = next(iter(scripted.toolboxes[0].span_evidence))
+        check = ConditionCheck(condition="c", result="shown", evidence_refs=(reference,))
+        return IndependentReview(verdict="supported", conditions=(check,), summary="second")
+
+    scripted.script |= {
+        FIRST: scripted.decide("strongly_supported"),
+        SECOND: from_the_first,
+        f"{SECOND}:repair": from_the_first,
     }
     assert scripted.run().verification_status.value == "inconclusive"
 
@@ -412,3 +431,52 @@ def test_the_whole_review_runs_on_real_agents(
     assert "FIRST-REVIEW-REASONING" in seen["SecurityReviewProposal"]
     assert "FIRST-REVIEW-REASONING" not in seen["IndependentReview"]
     assert "strongly_supported" not in seen["IndependentReview"].split('"hypothesis"', 1)[1]
+
+
+def test_a_change_elsewhere_in_the_graph_does_not_repeat_a_review(
+    scripted, sample_graph, monkeypatch
+):
+    scripted.script |= {
+        FIRST: scripted.decide("strongly_supported"),
+        SECOND: scripted.second("supported", "shown"),
+    }
+    original, change = ModuleTwo.run, {}
+    monkeypatch.setattr(
+        ModuleTwo,
+        "run",
+        lambda self, rows, graph, **options: original(
+            self, rows, graph.model_copy(update=change), **options
+        ),
+    )
+    first = scripted.run()
+    change["digest"] = "0" * 64
+    assert scripted.run() == first and scripted.calls == [FIRST, SECOND]
+    change["edges"] = ()
+    scripted.run()
+    assert scripted.calls == [FIRST, SECOND] * 2, "its own neighborhood changed"
+
+
+def test_a_second_review_survives_a_failed_repair(scripted):
+    def crash(_):
+        raise RuntimeError("503")
+
+    repair = f"{SECOND}:repair"
+    scripted.script |= {
+        FIRST: scripted.decide("strongly_supported"),
+        SECOND: scripted.second("supported", "not_shown"),
+        repair: crash,
+    }
+    finding = scripted.run()
+    assert finding.verification_status.value == "inconclusive"
+    assert finding.independent_verdict == "not_shown"
+    assert not any("second_review_failed" in note for note in finding.assumptions)
+    assert "review_round_failed" in scripted.events()
+    scripted.run()
+    assert scripted.calls == [FIRST, SECOND, repair] * 2, "it is tried again next time"
+
+
+def test_the_supervisor_is_not_told_to_use_tools_it_does_not_have(scripted):
+    scripted.script |= {FIRST: scripted.decide("inconclusive")}
+    scripted.run(PROFILES["fast"])
+    assert "have them read" in scripted.packets[0]["instruction"]
+    assert not re.search(r"handles, read targeted", scripted.packets[0]["instruction"])

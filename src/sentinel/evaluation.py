@@ -238,8 +238,11 @@ def proportion(successes: int, total: int) -> dict[str, Any]:
     }
 
 
-def ranking_quality(issues: Iterable[ReviewedIssue]) -> float | None:
-    """Chance that a supported issue is ranked above another reviewed one (0.5 is a coin toss)."""
+def priority_verdict_agreement(issues: Iterable[ReviewedIssue]) -> float | None:
+    """Chance that an issue Sentinel supported was ranked above one it did not (0.5 is a coin toss).
+
+    Both sides are Sentinel's own output, so this shows whether it reviews its best leads first. It
+    does not show whether either is right."""
     reviewed = [item for item in issues if item.status is not VerificationStatus.NOT_ANALYZED]
     good = [item.priority for item in reviewed if item.status in POSITIVE]
     rest = [item.priority for item in reviewed if item.status not in POSITIVE]
@@ -263,7 +266,7 @@ def evaluate_run(
         "issues": len(issues),
         "verdicts": {status.value: counts[status.value] for status in STATUS_ORDER},
         "undecided": proportion(undecided, len(issues)),
-        "ranking_quality": ranking_quality(issues),
+        "priority_verdict_agreement": priority_verdict_agreement(issues),
     }
     if problems:
         outcomes = []
@@ -273,12 +276,20 @@ def evaluate_run(
             outcomes.append({"id": problem.problem_id, "title": problem.title, "outcome": best})
         listed = sum(item["outcome"] != "not_listed" for item in outcomes)
         supported = sum(item["outcome"] in POSITIVE for item in outcomes)
+        # The order in which the review page lists them: supported, open, ruled out; each by priority.
+        queue = sorted(
+            issues,
+            key=lambda item: (
+                item.status is VerificationStatus.REFUTED,
+                item.status not in POSITIVE,
+            ),
+        )
         report["known_problems"] = {
             "listed": proportion(listed, len(problems)),
             "supported": proportion(supported, len(problems)),
             "listed_in_top": {
                 str(cutoff): sum(
-                    any(problem.matches(item) for item in issues[:cutoff]) for problem in problems
+                    any(problem.matches(item) for item in queue[:cutoff]) for problem in problems
                 )
                 for cutoff in cutoffs
             },

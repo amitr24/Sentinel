@@ -34,8 +34,8 @@ Phase 0 resolves statically, without executing or installing anything:
 - Python: relative imports, absolute imports from the source directory, the repository root, or an
   intermediate service root with package evidence (`medium` confidence), `from pkg import module`
   submodules, and Django `path()`/`re_path()`/`include()` dispatch as `ROUTES_TO` edges.
-- JavaScript/TypeScript: relative ES/CommonJS imports with `..` normalized. Bare specifiers and
-  path aliases are treated as external.
+- JavaScript/TypeScript: relative ES/CommonJS imports with `..` normalized, including `./b.js` that
+  names `b.ts`. Bare specifiers and path aliases are treated as external.
 - Java: fully qualified and static imports against `…/<package path>.java`; wildcard imports stay
   unresolved. Spring `@*Mapping` routes and path variables are extracted as features.
 - Go: imports resolved through each `go.mod` module path to the package directory's non-test
@@ -43,6 +43,10 @@ Phase 0 resolves statically, without executing or installing anything:
 - Manifests: each source file links to the primary manifest of its own ecosystem in the nearest
   ancestor directory. Graph walks never step back out of a manifest to its other dependents, so a
   project-wide manifest does not make every file "related".
+
+Comments are blanked before patterns run, so commented-out code gives neither edges nor signals. Files
+that could not be read, parsed or stored, and skipped folders such as `vendor`, are named in the
+snapshot's warnings.
 
 Java and Go extraction is pattern-based (parser status `supported_partial`), not a full AST.
 
@@ -132,20 +136,50 @@ dropped, unknown hint references are removed, and missing OWASP checklist entrie
 `not_examined`. Every removal is named in coverage warnings and a `salvaged` run event. If even the
 salvaged output is invalid (`ContractRepairFailed`), that partition fails closed: no candidates,
 every OWASP risk `not_examined`, and an explicit "not analyzed" warning, while the scan continues.
-Provider, timeout, authentication, and budget errors are not contract failures and still abort.
+If every partition fails closed, the parser's graph or the rule-based leads are used and the snapshot
+is marked partial. If the repair itself cannot run, for example because the request would be too long,
+salvage works on the first answer. An agent that keeps sending invalid typed answers is stopped after four
+corrections. When that agent is a specialist in Module II or III, its supervisor is told and goes on with
+the others. If the second reviewer's repair fails, its first answer is kept and the review is tried again on
+the next scan. The CLI exits with 4 and names the parts and reviews that failed.
+Provider, timeout, authentication, and budget errors are not contract failures and still abort. A
+failed Module III keeps the reviews and records `planning_failed`.
+
+## What an agent is shown
+
+The library replaces a request over 200,000 characters, or a tool result over 80,000, with a short
+preview. So relationship hints are grouped by source file, long lookups return fewer rows per page, and
+a partition whose file list would be too long is split into runs of neighboring paths (`split_if_large`),
+and a request that would still be too long is refused instead of sent. Each agent sees only the skill it
+works by, mounted at `/skills/<agent>/`.
 
 ## Caches and run telemetry
 
 Validated outputs are cached under `.sentinel/agent-runs`: specialist reviews, per-partition graph
 and Module I syntheses, Module II reviews, and the Module III plan. Keys include the inputs, model
 IDs, and every scan-profile field, so a budget change never reuses results produced under another
-budget. Finding IDs are derived from snapshot and candidate, so cached reviews and plans keep
+budget. A Module II review is keyed on its candidate and the links around it, and a Module I partition on
+its own files and warnings, so repairing one partition does not repeat the work of the others. A saved
+review is checked against the current graph before it is used. A damaged saved file counts as missing. `produced_by` on the bundle records the package version,
+a fingerprint of the code, and the models. Finding IDs are derived from snapshot and candidate, so cached reviews and plans keep
 pointing at the same findings. The graph checkpoint records the profile it was actually built with.
 
-Every scan records `run_metrics` (per stage: duration, model calls, tokens, tool calls, outcome)
+Every scan records `run_metrics` (per stage: duration, model calls, tokens and how many came from the provider's cache, tool calls,
+outcome)
 and `run_events` (cache hits, contract errors, repairs, salvages, partitions failed closed, and
 exhausted tool budgets with refusal counts) on the `ScanBundle`. `sentinel scan --progress` prints
 them live. A stage counts as passed only at its `validated`, `repaired`, or `salvaged` event.
+
+`--max-tokens` is checked before every model call, including those of nested subagents. The prompt's
+size is estimated and held until the provider reports real usage, so parallel calls cannot pass the
+limit together. The first call that cannot fit stops the scan and records `token_limit_reached`.
+Reviews that did not run are `not_analyzed`, and a verdict without its second review is
+inconclusive. With a limit, the first review that is
+not saved yet runs alone and the others follow at the same time: only whole reviews are saved, so several
+that share the last tokens could otherwise all stop unfinished on every repeat. The limit is not part of
+any cache key. It is approximate in two ways: replies in
+progress can take the total slightly over, and requests that a provider client resends by itself
+count once. It covers `sentinel scan`; the API does not set one.
 
 ## Optimization and execution
 
@@ -154,6 +188,7 @@ predicted until a patch is implemented and Module II runs again. Accept/reject/d
 hard constraints.
 
 An acceptance event binds proposal digest/version, actor role, repository, base commit, exact paths,
-operations, and expiry. The write gateway repeats all checks and is disabled unless
-`ENABLE_SOURCE_WRITES=true`. A draft branch or PR is not a deployed resolution.
+operations, and expiry. The write gateway repeats all checks, requires the ledger's latest decision to
+be that acceptance, and refuses paths that go through a link. It is a library class that is disabled by
+default; no command or API route enables or calls it. A draft branch or PR is not a deployed resolution.
 

@@ -1,57 +1,139 @@
 # Sentinel report, 2026-12-28
 
-Two pieces of work are ready for review: changes to the AI review agents (part 1) and the offline review
-page (part 2). No scan ran, no model was called, and the saved data files are unchanged. The
-work is on the local branch `review-agents-and-offline-ui` and has not been pushed.
+Sentinel reads a code repository and lists places that may have a security weakness. This report covers
+the review round of 2026-12-28 (part 1), the AI agents (part 2) and the offline review page (part 3).
 
-# Part 1: the review agents
+**Nothing here has been tried with a real model.** All tests use scripted answers. No scan ran, no model
+was called, nothing was pushed, and the saved data files are unchanged.
 
-**The agent changes are tested with scripted model answers, not with a real model. Whether they improve
-real scans is not known yet.**
+# Part 1: the review round
+
+Seven reviewers read the whole project, and four more then checked the fixes. Each reported problem was
+reproduced before it was fixed, and almost every fix has a test. The second round mattered: it found
+mistakes in the first round's own fixes.
+
+## What was wrong and is now fixed
+
+**A failed scan could look like a good one**
+
+- With a wrong model key, a repeated scan could end as "successful" with nothing reviewed. The command now
+  says how many reviews failed and why, and exits with code 4.
+- Parts of the repository that no agent could analyze were easy to miss. The command now names them, and
+  their issues carry a note.
+- A second review that had finished could be recorded as "never done" if a later step failed.
+
+**Finished work was lost or paid for twice**
+
+- One damaged saved file, a file open in another program, or a failed fix plan could end a scan.
+- Repairing one part of the code map repeated every review. Now only the reviews near it are repeated.
+- A few bad answers from one specialist ended the whole review. Now the others continue.
+- Repositories with many small files made requests that were refused every time. They are now split.
+- With a token limit, several reviews could share the last tokens and all stop unfinished, on every repeat.
+  The first unfinished review now runs alone, so each repeat gets further if the limit has room for one
+  review.
+- `--output` could replace a source file or the scan being measured. It now refuses any file that is not an
+  earlier Sentinel result.
+- Ctrl+C now stops further paid calls, also those that were waiting for the token limit.
+
+**Weaknesses could be missed**
+
+- A search pattern such as `/[/*]/` in JavaScript made Sentinel treat the rest of the file as a comment.
+- Several kinds of imports between files were not followed, in Python, Java, Go, JavaScript and
+  TypeScript.
+- Text in comments could create leads. Longer files that were cut are now reported as partly read.
+
+**Safety**
+
+- The filter that removes passwords and keys missed common forms, including every settings file with
+  Windows line endings. It also hid ordinary code. On 6,000 real library files it now changes 485 lines;
+  the 45 of them I looked at were all quoted credential values or passwords in web addresses.
+- A crafted file could stall a scan: 40 KB took 3.6 seconds, and the time grew fourfold with each doubling.
+- A crafted GitHub address could create folders outside Sentinel's own.
+- The local API could be reached by other web pages through a false host name, and one caller could reuse
+  another's request key.
+- An approved patch could be written through a link to another folder, and a withdrawn approval still worked.
+  Writing stays off by default.
+
+**The command**
+
+- A `.env` file saved by Windows PowerShell stopped every command. It is now read.
+- An empty folder name scanned the current folder. That, a wrong setting and an unknown model now give one
+  line that says what to change.
+
+**The tests**
+
+- One reviewer deleted safety checks one at a time to see whether a test would fail. For 106 of them, none
+  did, including several approval checks. After adding tests, at least 87 of those are caught.
+  The rest are mostly minor or covered by a second check. A few concern scores and token estimates.
+
+**The review page**
+
+- Notes could be lost when the browser refused to save, or when two tabs were open.
+- The Result column was cut off at common window sizes, and the page was unusable at 200% zoom on a laptop.
+- Some wording claimed too much. The first screen now says that 5 of 58 checks did not finish.
+
+## Cost
+
+Measured with scripted answers on a repository about the size of crAPI, at an assumed 3.5 characters per
+token, before the second round of fixes. Real use will differ.
+
+| Scan | Before | After |
+|---|---|---|
+| `fast`, one tool call per turn | 4.8 million tokens | 4.0 million |
+| `fast`, several calls per turn | 1.3 million | 1.2 million |
+| `balanced`, 58 issues, several calls per turn | 7.3 million | 5.5 million |
+| `balanced`, 10 issues, one call per turn | 10.9 million | 9.4 million |
+
+In `fast`, the agent that builds the code map now sees all 778 relationship hints. Before, it saw none.
+
+## Checks on the final files
+
+Python 3.12.16 with the real libraries. Internet access was refused and model keys were removed, so no paid
+call was possible.
+
+| Check | Result |
+|---|---|
+| Full Python suite, 25 files | 493 passed; 1 skipped, because it only applies outside Windows |
+| `node tests/review_ui/check.mjs`: real clicks and keys in Chrome | 13 of 13 groups passed |
+| `node --test tests/review_ui/core.test.mjs` | 18 passed |
+| `ruff check`, `ruff format --check`, `mypy` | clean |
+
+## Not verified
+
+- **Any real model.** Whether the agents find more, or cost less, is unknown.
+- Python 3.13 and 3.14, Linux and macOS.
+- `uv.lock`: I changed one version limit by hand to match `pyproject.toml`, and `uv` is not installed here.
+- The automatic checks on GitHub do not run the browser checks.
+
+# Part 2: the AI agents
 
 ## What the saved scan showed
 
-Measured with the new `sentinel evaluate` on the saved crAPI scan (58 issues, 18 known problems):
+The saved crAPI scan has 58 issues, and crAPI documents 18 known problems. **That scan is an old baseline:**
+it was made by code that has since changed, so it does not show how the current version performs.
 
 | Measure | Result | 95% interval |
 |---|---|---|
-| Known problems the scan listed | 10 of 18 | 34% to 75% |
 | Known problems it marked high confidence | 4 of 18 | 9% to 45% |
+| Known problems it listed at all, among 58 issues | 10 of 18 | 34% to 75% |
 | Issues left undecided | 32 of 58 | 42% to 67% |
-| Chance that a high-confidence issue ranks above another reviewed one | 66% (50% is a coin toss) | not computed |
 
 - One of the two "ruled out" verdicts covers two known problems, so it is probably wrong.
-- Several inconclusive reviews say that a named file or function was never read.
 - An issue that matches no known problem is not counted as wrong, because the list is not complete.
+- `sentinel evaluate` also prints `priority_verdict_agreement` (66% here). It compares Sentinel's priorities
+  with Sentinel's own verdicts, so it says nothing about being right.
 
-## What changed
+## How a review works now
 
-- **Blind second review.** Before, the code checked that a reviewer ran, not what it concluded, and the
-  lead agent passed its own claims to that reviewer. Now the reviewer is not told the first verdict, and
-  code requires both to agree. Otherwise the issue becomes inconclusive, with both views kept.
-- **One follow-up for unread files.** An inconclusive review that names an unread file in the repository
-  gets one more round to read it. The `fast` profile skips this.
-- **Author claims are not evidence.** Reviewers are told that comments such as "this is safe" count for
-  nothing.
-- **Room for rule-based leads.** Up to a fifth of the issue budget is kept for leads that only the rules
-  found, and the run log now records how many were dropped.
-- **`sentinel evaluate`.** Scores saved scans, repeated scans, and your triage from the review page.
-- **Scoring fix.** `score_findings` gave different answers when two issues shared a file and weakness,
-  depending on their order. It now uses the strongest verdict.
-
-**Fixed on 2026-12-28:**
-
-- **Lost reviews.** If the follow-up or the second review crashed, for example on a timeout, the finished
-  first review was thrown away. It is now kept as inconclusive and retried on the next scan.
-- **Second reviewer on the page.** The details panel shows its answer. The saved scan is older than this
-  feature, so nothing appears for it yet.
-- **`sentinel evaluate`** names the file it cannot read instead of printing a Python error.
-
-**Tried and left out:** mixing areas and weakness types in the queue. It put at most one more known
-problem in the top 20, which is too little to justify on one scan.
-
-**Cost:** each undecided review that names an unread file can add one round. The second review replaces
-one that the lead agent used to request, and undecided issues now skip it. Real cost is not measured.
+- **Blind second review.** The second reviewer is not told the first verdict. Code, not a model, requires
+  both to agree. Otherwise the issue is inconclusive, and both views are kept.
+- **One follow-up for unread files.** An inconclusive review that names an unread file gets one more round.
+  `fast` skips this.
+- **Comments are not evidence.** Reviewers are told that "this is safe" in the code counts for nothing.
+- **Room for fixed rules.** Up to a fifth of the issue budget is kept for leads that only the rules found.
+- **`sentinel evaluate`** scores saved scans, repeated scans, and your triage from the review page.
+- **`--max-tokens N`** stops before a model call that would take the scan past N tokens. Finished steps are
+  saved, and the same command continues. It counts tokens, not money, and the API has no such limit.
 
 **Research behind it:**
 
@@ -62,58 +144,37 @@ one that the lead agent used to request, and undecided issues now skip it. Real 
 - [The best agent for filtering false alarms still dismissed 22% of real vulnerabilities](https://arxiv.org/html/2601.22952v3),
   which is why ruling an issue out now needs agreement too.
 
-## Checks
-
-Run on Python 3.12.16 with the real libraries, at the versions pinned in `uv.lock`. Internet access was
-refused and model keys were removed, so no paid call was possible.
-
-| Check | Result |
-|---|---|
-| Full Python suite, 19 files | 173 passed, none failed or skipped |
-| Browser checks of the page | 13 of 13 groups passed |
-| New crash tests on the code before the fix | fail, as they should |
-| `ruff check` and `ruff format --check` | clean, after fixing issues in 5 of the changed files |
-| `mypy` | clean, after fixing one error in `evaluation.py` |
-| Four broken versions of the review code, run with stand-in libraries | all caught |
-| Three broken versions, run with the real libraries | all caught |
-
-The first tests for the two-reviewer flow replaced the function that builds agents, so they could not show
-that it runs on the real library. A new test, `test_the_whole_review_runs_on_real_agents`, now does. It uses
-the real OpenAI and Google clients and scripts only the model's replies. It also checks that no agent is
-offered a file-writing or shell tool.
-
-Not tested: Python 3.13 and 3.14, and any real model.
-
 ## Next step
 
-Start with one small real scan to see that the new flow works with a real model:
+One small real scan, to see that this works with a real model:
 
 ```powershell
-sentinel scan https://github.com/OWASP/crAPI --through module2 --model openai:gpt-5.6-luna --profile fast --max-candidates 10 --progress --output artifacts\trial.json
+sentinel scan https://github.com/OWASP/crAPI --through module2 --model openai:gpt-5.6-luna --profile fast --max-candidates 10 --max-tokens 4000000 --progress --output artifacts/trial.json
 ```
 
-- **Cost is unknown.** No earlier scan's cost is recorded here, and Sentinel has no spending limit. Set one
-  in the model provider's account first.
-- `--max-candidates 10` limits only the reviews. The earlier steps still look at the whole repository.
-- It needs `OPENAI_API_KEY` in `.env`. No `.env` file or key variable was found for this project.
-- `fast` skips the follow-up round, so this does not test that part.
+- It needs `OPENAI_API_KEY` in `.env`, and it costs money: at most about 4 million tokens at your
+  provider's price. Set a spending limit there as well.
+- With 1 million, it would probably stop before the first review.
+- `--max-candidates 10` limits only the reviews. The earlier steps still read the whole repository.
 
-To measure quality, run a full `balanced` scan and compare it with the saved one using `sentinel evaluate`. Saved Module II reviews are not reused, because the review process
-changed. One scan each is a weak comparison; three each would show how much results vary by chance.
+To measure quality, run a full `balanced` scan and compare it with the saved one using `sentinel evaluate`.
+One scan each is a weak comparison; three each would show how much results vary by chance.
 
 ## Files
 
-- `src/sentinel/module2.py`: the agreement rules
-- `src/sentinel/agents/runtime.py`: `review_candidate` and `_independent_review`
-- `src/sentinel/evaluation.py` and `src/sentinel/cli.py`: the evaluate command
-- `src/sentinel/module1.py`, `profiles.py`, `contracts.py`, `skills/evidence-adjudication/SKILL.md`
-- `tests/test_review_orchestration.py` (new), and additions to four other test files
-- `docs/architecture/overview.md`: the review flow in four steps
+- `src/sentinel/agents/runtime.py`: the agents, their requests and the review rounds
+- `src/sentinel/module1.py`, `module2.py`, `module3.py`: leads, agreement rules and fix plans
+- `src/sentinel/partitions.py`, `pipeline.py`, `cache.py`, `version.py`: splitting, order and saved work
+- `src/sentinel/phase0.py`, `signals.py`, `secrets.py`: reading files, finding patterns, hiding credentials
+- `src/sentinel/github.py`, `api.py`, `approval.py`: downloads, the local API and the write gate
+- `src/sentinel/cli.py`, `telemetry.py`, `evaluation.py`: commands, token limit and scoring
+- `tests/test_safety_checks.py`, `test_partial_failures.py`, `test_resilience.py`, `test_agent_inputs.py`, `test_signals.py`: new tests
+- `docs/architecture/overview.md`: how the parts work together
 
-# Part 2: the offline review page
+# Part 3: the offline review page
 
-This part was finished on 2026-12-25, before part 1. It now has triage notes, exports and run comparison,
-and it stays quick with thousands of issues.
+This part was finished on 2026-12-25 and corrected in the review round of part 1. It has
+triage notes, exports and run comparison, and it stays quick with thousands of issues.
 
 ## Look at these first
 
@@ -122,9 +183,6 @@ and it stays quick with thousands of issues.
 3. `website/review-core.js` (new): loading, filters, comparison, notes and exports
 4. `scripts/build_website_data.py`: turns a saved scan into the page's data files
 5. `tests/review_ui/` (new) and `tests/test_website_review_ui.py`: checks and timings
-
-Edits from before this work are also in these commits: `tests/conftest.py`, and parts of `Makefile` and
-`README.md`.
 
 ## What changed
 
@@ -145,7 +203,8 @@ Edits from before this work are also in these commits: `tests/conftest.py`, and 
 
 ## Timings
 
-Milliseconds, p50 / p95, on this laptop in headless Chrome. "Before" is the page before this work.
+Measured on 2026-12-25, before the review round. Milliseconds, p50 / p95, on this
+laptop in headless Chrome. "Before" is the page before this work.
 
 | Action | 58 saved issues: before | after | 1,000 synthetic: before | after | 5,000 synthetic: before | after |
 |---|---|---|---|---|---|---|
@@ -177,24 +236,17 @@ The data script now writes 7.47 MB instead of 40.83 MB for 5,000 issues, and 0.0
 for 58. In two alternating rounds at 5,000 issues, its p50 was 2,046 and 1,762 ms before, and 1,425 and
 997 ms after. Earlier runs showed no clear difference, so treat its speed as unchanged.
 
-## Checks on the final files
+## What the checks cover
 
-| Check | Result |
-|---|---|
-| `node tests/review_ui/check.mjs`: real clicks and keys in Chrome, outside network blocked | 13 of 13 groups passed |
-| `node --test tests/review_ui/core.test.mjs` | 17 passed |
-| `python -m pytest tests/test_website_review_ui.py tests/test_website_data.py --noconftest`, Python 3.10 | 22 passed |
-| axe-core 4.14.1 accessibility scan: every view, 1366 and 390 px wide | 0 violations |
-
-What they cover:
+An axe-core 4.14.1 accessibility scan of every view, 1366 and 390 px wide, found no violations on
+2026-12-25. It was not repeated after the review round.
 
 - **Same input, same output:** issue order, IDs, exports and data files do not depend on input order.
 - **Filters and pages:** counts match the rows shown, and no issue is lost or repeated across pages.
 - **Bad input:** missing, cut-off, partial and contradictory files.
 - **Evidence:** each reference stays with its own issue and keeps its file, lines and origin.
-- **Layout:** every view at 8 widths from 320 to 1920 px, with no sideways scrolling.
-
-The full Python 3.12 run in part 1 covers these Python tests too.
+- **Layout:** every view at 8 widths from 320 to 1920 px, with no sideways scrolling. The queue also at 11
+  window sizes, with and without the details panel, including 200% zoom.
 
 ## Not verified
 

@@ -180,6 +180,7 @@ def test_tool_budget_refuses_extra_calls_but_never_blocks_the_typed_response(sam
     script = [_call("read_evidence", i, evidence_id=handle) for i in range(3)]
     script.append(_call("_Answer", 9, value=7))
     agent = runtime._typed_agent(
+        skill="module1",
         model=_ScriptedModel(script=script),
         tools=runtime._tools([toolbox.read_evidence]),
         system_prompt="x",
@@ -190,6 +191,29 @@ def test_tool_budget_refuses_extra_calls_but_never_blocks_the_typed_response(sam
     assert result["structured_response"].value == 7
     replies = [m for m in result["messages"] if isinstance(m, ToolMessage)]
     assert sum("Tool budget exhausted" in str(m.content) for m in replies) == 1
+
+
+def test_opening_source_with_the_wrong_tool_costs_nothing_and_names_the_right_one(sample_graph):
+    # In the first real scan this used up the budget, and reviews ended without reading any code.
+    runtime = DeepAgentsRuntime("google_genai:gemini-2.5-flash")
+    toolbox = EvidenceToolbox(sample_graph)
+    path = "services/loader.py"
+    script = [_call("read_file", i, file_path=f"/workspace/{path}") for i in range(7)]
+    script += [_call("read_source_span", i, path=path) for i in (7, 8)]
+    script.append(_call("_Answer", 9, value=7))
+    agent = runtime._typed_agent(
+        skill="module1",
+        model=_ScriptedModel(script=script),
+        tools=runtime._tools([toolbox.read_source_span]),
+        system_prompt="x",
+        response_format=_Answer,
+        tool_budget=2,
+    )
+    result = agent.invoke({"messages": [{"role": "user", "content": "go"}]})
+    replies = [str(m.content) for m in result["messages"] if isinstance(m, ToolMessage)]
+    assert all("read_source_span" in text and "may well exist" in text for text in replies[:7])
+    # The seventh try is no longer free, so a model cannot do this forever.
+    assert "pickle.loads" in replies[7] and "Tool budget exhausted" in replies[8]
 
 
 def test_one_parallel_batch_over_budget_is_refused_not_aborted(sample_graph):
@@ -206,6 +230,7 @@ def test_one_parallel_batch_over_budget_is_refused_not_aborted(sample_graph):
         ],
     )
     agent = runtime._typed_agent(
+        skill="module1",
         model=_ScriptedModel(script=[batch, _call("_Answer", 99, value=3)]),
         tools=runtime._tools([toolbox.read_evidence]),
         system_prompt="x",
@@ -245,6 +270,7 @@ def test_telemetry_records_stage_usage_and_budget_exhaustion(sample_graph):
         )
     )
     agent = runtime._typed_agent(
+        skill="module1",
         model=_ScriptedModel(script=script),
         tools=runtime._tools([toolbox.read_evidence]),
         system_prompt="x",
@@ -255,7 +281,9 @@ def test_telemetry_records_stage_usage_and_budget_exhaustion(sample_graph):
     lines: list[str] = []
     telemetry = RunTelemetry(progress=lines.append)
     with collecting(telemetry):
-        runtime._invoke_stage(agent, {"messages": [{"role": "user", "content": "go"}]}, "probe")
+        runtime._invoke_stage(
+            lambda: agent, {"messages": [{"role": "user", "content": "go"}]}, "probe"
+        )
     metrics, events = telemetry.snapshot()
     assert len(metrics) == 1 and metrics[0].outcome == "ok"
     assert metrics[0].model_calls == 4 and metrics[0].input_tokens == 400
@@ -270,6 +298,7 @@ def test_tool_budget_aborts_a_model_that_ignores_refusals(sample_graph):
     toolbox = EvidenceToolbox(sample_graph)
     handle = next(iter(toolbox.evidence_handles))
     agent = runtime._typed_agent(
+        skill="module1",
         model=_ScriptedModel(
             script=[_call("read_evidence", i, evidence_id=handle) for i in range(20)]
         ),

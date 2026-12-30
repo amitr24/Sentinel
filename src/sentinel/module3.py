@@ -218,6 +218,10 @@ class ModuleThree:
         if not eligible:
             # Nothing is eligible for planning, so no agent transaction runs and no proposal,
             # path, or control is created. This is an empty bundle, not a semantic claim.
+            unfinished = sum(
+                finding.verification_status is VerificationStatus.NOT_ANALYZED
+                for finding in findings
+            )
             planning = PlanningProposal(
                 attack_paths=(),
                 remediations=(),
@@ -225,6 +229,11 @@ class ModuleThree:
                 review_summary=(
                     "Module III planning was not run: no finding reached confirmed or "
                     "strongly_supported status in Module II."
+                    + (
+                        f" {unfinished} of {len(findings)} reviews did not finish."
+                        if unfinished
+                        else ""
+                    )
                 ),
                 assumptions=(),
             )

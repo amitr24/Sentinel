@@ -598,6 +598,8 @@ class StageMetric(FrozenModel):
     duration_seconds: float = Field(ge=0)
     model_calls: int = Field(ge=0)
     input_tokens: int = Field(ge=0)
+    # Part of input_tokens that the provider served from its cache, usually at a lower price.
+    cached_input_tokens: int = Field(default=0, ge=0)
     output_tokens: int = Field(ge=0)
     tool_calls: int = Field(ge=0)
 
@@ -613,7 +615,9 @@ RunEventKind = Literal[
     "review_follow_up",
     "review_disagreement",
     "review_round_failed",
+    "token_limit_reached",
     "leads_dropped",
+    "planning_failed",
 ]
 
 
@@ -630,10 +634,12 @@ class ScanBundle(FrozenModel):
     planning: PlanningProposal | None = None
     optimization: OptimizationResult | None = None
     scan_profile: str | None = None
+    # Which Sentinel and which models produced this, so two runs are only compared when it is fair.
+    produced_by: dict[str, str] = Field(default_factory=dict)
     # Per-partition OWASP API Top 10 examination record from Module I. Coverage, not safety.
     module1_coverage: tuple[CoverageChecklistItem, ...] = ()
     # Observed cost and behavior of this run: per-stage usage, repairs, salvages, cache hits,
-    # partitions that failed closed, and exhausted tool budgets.
+    # partitions that failed closed, exhausted tool budgets, and a reached token limit.
     run_metrics: tuple[StageMetric, ...] = ()
     run_events: tuple[RunEvent, ...] = ()
 

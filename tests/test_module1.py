@@ -180,7 +180,10 @@ def test_rule_dsl_nonempty_and_string_literal_predicates(sample_graph):
             source_refs=("test",),
         )
 
-    assert evaluate_rule(asset, rule({"any_string_literals": ("/load",)})).result == "match"
+    listed = asset.model_copy(
+        update={"features": {**asset.features, "string_literals": ["__all__"]}}
+    )
+    assert evaluate_rule(listed, rule({"any_string_literals": ("__all__",)})).result == "match"
     assert evaluate_rule(asset, rule({"any_string_literals": ("__all__",)})).result == "no_match"
     assert evaluate_rule(asset, rule({"nonempty": ("route_paths",)})).result == "match"
     assert evaluate_rule(asset, rule({"nonempty": ("route_params",)})).result == "no_match"
@@ -203,13 +206,16 @@ def test_budget_keeps_room_for_rule_leads_and_reports_what_it_drops(sample_graph
     from sentinel.telemetry import RunTelemetry, collecting
 
     row = ModuleOne().run(sample_graph, curated_mvp_knowledge())[0]
-    rows = [row.model_copy(update={"vulnerability_id": f"CWE-{index}"}) for index in range(14)]
-    agent_keys = {(item.asset_id, item.vulnerability_id) for item in rows[:12]}
+    rows = [
+        row.model_copy(update={"vulnerability_id": f"CWE-{index}", "candidate_id": str(index)})
+        for index in range(14)
+    ]
+    agent_keys = {item.candidate_id for item in rows[:12]}
 
     def kept(budget, items=rows):
         telemetry = RunTelemetry()
         with collecting(telemetry):
-            chosen = AgenticModuleOne._within_budget(list(items), agent_keys, budget)
+            chosen = AgenticModuleOne._within_budget(list(items), agent_keys, budget, 0)
         return [int(item.vulnerability_id[4:]) for item in chosen], telemetry.snapshot()[1]
 
     chosen, events = kept(10)

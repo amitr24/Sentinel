@@ -29,11 +29,11 @@ function tools(page) {
     fill: (selector, value) => evaluate(`{const e=${one(selector)};e.value=${JSON.stringify(value)};e.dispatchEvent(new Event('input'))}`),
     address: () => evaluate('location.hash'),
     status: () => evaluate(`${one('#run-status')}.textContent`),
-    async upload(name, contents) {
+    async upload(name, contents, selector = '#other-run') {
       const file = path.join(fs.mkdtempSync(path.join(process.env.TEMP || '/tmp', 'sentinel-file-')), name);
       fs.writeFileSync(file, contents);
       const { root } = await page.send('DOM.getDocument');
-      const { nodeId } = await page.send('DOM.querySelector', { nodeId: root.nodeId, selector: '#other-run' });
+      const { nodeId } = await page.send('DOM.querySelector', { nodeId: root.nodeId, selector });
       await page.send('DOM.setFileInputFiles', { nodeId, files: [file] }); await sleep(200);
       fs.rmSync(path.dirname(file), { recursive: true });
     },
@@ -50,11 +50,18 @@ const groups = {
     assert.deepEqual(options.map(([value]) => value).sort(), ['', 'confirmed', 'inconclusive', 'not_analyzed', 'refuted', 'strongly_supported']);
     for (const [value, count] of options) { await t.choose('#result-filter', value); assert.equal(await t.rows(), count, `filter ${value}`); }
     await t.choose('#result-filter', 'refuted'); await page.click(area('area 1')); assert.equal(await t.rows(), 2);
-    await t.focus(one('#asset-search')); await page.type('SYNTHETIC_1');
-    assert.equal(await t.rows(), 2, 'search covers all areas and keeps the result filter');
+    await t.focus(one('#asset-search')); await page.type('SYNTHETIC_2');
+    assert.equal(await t.rows(), 1, 'search keeps the area and the result filter');
     assert.ok(await t.focused(one('#asset-search')));
     await page.type('zzz'); assert.match(await t.text('.empty-row'), /No potential issues match/);
-    await page.click(button('Clear all filters')); assert.equal(await t.rows(), 30);
+    await page.click(button('Clear all filters')); assert.equal(await t.rows(), 30); assert.equal(await t.evaluate(`${one('#clear-filters')}.hidden`), true);
+    // Going to another view and back keeps the filters; one button clears them.
+    await t.choose('#result-filter', 'refuted'); await t.fill('#asset-search', 'area-1 hypothesis'); const left = await t.rows(); assert.ok(left > 0 && left < 6, 'words match in any order');
+    await page.click(one('[data-view=repo]')); await page.click(one('[data-view=module1]')); await sleep(100); assert.equal(await t.rows(), left);
+    await page.click(one('#clear-filters')); await sleep(100); assert.equal(await t.rows(), 30);
+    // Issues the code supports come first and ruled-out ones last.
+    const order = await t.evaluate("[...document.querySelectorAll('.module-table .priority')].map(e=>e.firstChild.textContent)");
+    assert.deepEqual([...new Set(order)], ['Review first', 'Review soon', 'Review later', 'Review last']);
     // Step through every issue: each one opens once, in list order, with its row marked.
     await page.click(one('.candidate-link')); const seen = [];
     for (let i = 0; i < 30; i++) {
@@ -66,7 +73,7 @@ const groups = {
   },
 
   async evidence(page, t) {
-    const rows = syntheticRows(5);
+    const rows = syntheticRows(5), shownOrder = [rows[0], rows[4], rows[1], rows[3], rows[2]];
     rows[0].evidence = [{ id: 'e1', path: rows[0].path, start: 4, end: 6, origin: 'observed' }, { id: 'e2', path: 'other.py', start: 9, end: 9, origin: 'agent_inference' }];
     rows[0].contradicting_evidence = [{ id: 'e3', path: 'guard.py', start: 2, end: 2, origin: 'observed' }];
     rows[0].unmatched_evidence_count = 1; rows[0].assumptions = ['Synthetic assumption.']; rows[0].independent_verdict = 'supported'; rows[1].independent_verdict = 'refuted';
@@ -79,12 +86,15 @@ const groups = {
     assert.match(await t.evaluate("document.querySelector('#asset-detail li a').href"), /\/blob\/0{40}\/services\/area-0\/synthetic_0\.py#L4-L6$/);
     const shown = await t.evaluate("[...document.querySelectorAll('#asset-detail details')].find(d=>d.textContent.startsWith('What the scan')).innerText");
     assert.ok(shown.includes('(2)'), 'only general warnings and those about this area');
-    const expectations = { inconclusive: 'Resolve the evidence gap', refuted: 'Mark this concern as ruled out', not_analyzed: 'Finish the detailed review before deciding', confirmed: 'obtain maintainer approval' };
-    for (const row of rows.slice(1)) {
+    const expectations = { inconclusive: 'Resolve the evidence gap', refuted: 'they may mention a related problem', not_analyzed: 'Finish the detailed review before deciding', confirmed: 'obtain maintainer approval' };
+    assert.ok(panel.includes('What the first scan set out to check') && !panel.includes('Not yet confirmed'), 'a decided issue does not call its conditions open');
+    for (const row of shownOrder.slice(1)) {
       await t.evaluate(`${button('Next →')}.click()`); const text = await t.evaluate(`${one('#asset-detail')}.innerText`);
       assert.ok(text.includes(expectations[row.verification_status]), row.verification_status);
       assert.ok(text.includes('not the lines they point to'), 'unrecorded lines are stated');
       assert.equal(text.includes('Found code that prevents the problem'), row === rows[1]); assert.equal(text.includes('Second reviewer'), row === rows[1], 'older scans say nothing');
+      assert.equal(text.includes('Not yet confirmed: what must be true'), ['inconclusive', 'not_analyzed'].includes(row.verification_status));
+      if (row.verification_status === 'not_analyzed') assert.ok(text.includes('Not reviewed') && !text.includes('0 supporting code references'));
       if (row.verification_status === 'not_analyzed') assert.ok(!text.includes('regression test'), 'no fix is suggested before review');
     }
   },
@@ -115,8 +125,8 @@ const groups = {
     await page.goto('#repo?area=area-0'); await page.click(one('#graph-view g'));
     assert.match(await t.text('#asset-detail'), /This file (imports|calls code in|reads) |(imports|calls code in|reads) this file/, 'links read as plain sentences');
     for (const [address, item, tag] of [['#findings?area=area-0', '.asset-node', 'BUTTON'], ['#repo?area=area-0', '#graph-view g', 'g'], ['#vuln', '#graph-view g', 'g']]) {
-      await page.resize(1300); await page.goto(address); await t.focus(one(item)); assert.notEqual(await t.title(), null, `${address} previews on focus`);
-      assert.ok(await t.focused(one(item)), 'a preview does not take focus');
+      await page.resize(1300); await page.goto(address); await t.focus(one(item)); await t.evaluate(`${one(item)}.dispatchEvent(new PointerEvent('pointerenter'))`);
+      assert.equal(await t.title(), null, `${address}: only choosing an item opens it`); assert.ok(await t.focused(one(item)));
       await page.key('Enter'); assert.ok(await t.focused(one('#asset-detail h2'))); await page.key('Escape');
       assert.equal(await t.title(), null); assert.equal(await t.evaluate('document.activeElement.tagName'), tag);
       await page.resize(1200); assert.equal(await t.evaluate('document.activeElement.tagName'), tag, 'resizing keeps focus'); assert.equal(await t.title(), null);
@@ -169,8 +179,30 @@ const groups = {
     await t.choose('#triage-filter', 'none'); await page.click(one('.candidate-link')); await t.choose('#triage-status', 'needs_info'); await page.key('Escape');
     const kept = Object.keys(JSON.parse(await t.evaluate(`localStorage.getItem(${JSON.stringify(left[0])})`))); assert.equal(kept.length, 2); assert.ok(!kept.includes(left[1]), 'a removed note stays removed');
     await page.goto('#module1?area=all&triage=any');
+    // Another tab changes the note while this one has the issue open: both edits are kept, and the new note appears here.
+    await page.goto('#module1'); await page.click(one('.candidate-link')); await t.fill('#triage-note', 'first');
+    const id = await t.evaluate("queueRows[0].id"), elsewhere = (note) => t.evaluate(`(()=>{const notes=JSON.parse(localStorage.getItem(TRIAGE_KEY));notes[${JSON.stringify(id)}].note=${JSON.stringify(note)};localStorage.setItem(TRIAGE_KEY,JSON.stringify(notes))})()`);
+    await elsewhere('from another tab'); await t.choose('#triage-status', 'needs_info');
+    assert.deepEqual(await t.evaluate(`(n=>[n.status,n.note])(JSON.parse(localStorage.getItem(TRIAGE_KEY))[${JSON.stringify(id)}])`), ['needs_info', 'from another tab']);
+    await elsewhere('newer'); await t.evaluate("dispatchEvent(new StorageEvent('storage',{key:TRIAGE_KEY}))"); assert.equal(await t.evaluate("document.querySelector('#triage-note').value"), 'newer');
+    assert.match(await t.text('#triage-progress'), /^You have a status or note on \d+ of 30 issues\.$/);
+    // A range being typed is not saved, and does not erase the one saved before.
+    const linesOf = () => t.evaluate(`JSON.parse(localStorage.getItem(TRIAGE_KEY))[${JSON.stringify(id)}].lines`);
+    await t.fill('#triage-lines', '7-9'); await t.fill('#triage-lines', '7-'); assert.equal(await linesOf(), '7-9'); assert.match(await t.text('.triage'), /not saved yet/); assert.doesNotMatch(await t.text('.triage'), /Saved in this browser/);
+    // A background tab updates the field it was left in, so typing there again cannot undo the other tab's note.
+    await t.focus(one('#triage-note')); await t.evaluate('document.hasFocus=()=>false'); await elsewhere('written in the front tab'); await t.evaluate("dispatchEvent(new StorageEvent('storage',{key:TRIAGE_KEY}))");
+    assert.equal(await t.evaluate("document.querySelector('#triage-note').value"), 'written in the front tab'); await elsewhere('newer'); await t.evaluate("dispatchEvent(new StorageEvent('storage',{key:TRIAGE_KEY}));delete document.hasFocus");
+    // Notes can be added from the queue. One that differs from a note already here is reported, not replaced.
+    await page.key('Escape'); const before = await t.evaluate('JSON.stringify(triage)'); await t.upload('notes.json', json, '#notes-file');
+    assert.match(await t.status(), /differs? from .* not changed/); assert.match(await t.text('#notes-message'), /not changed/, 'the message is beside the button'); assert.ok(await t.focused(button('Import notes'))); assert.equal(await t.evaluate(`triage[${JSON.stringify(id)}].note`), 'newer');
+    assert.ok(Object.keys(JSON.parse(before)).length <= await t.evaluate('Object.keys(triage).length'));
+    await page.goto('#module1?area=all&triage=any');
     // A browser that refuses storage must say so.
     await t.evaluate("Storage.prototype.setItem=()=>{throw new Error('blocked')}"); await page.click(one('.candidate-link')); await t.fill('#triage-note', 'unsaved'); assert.match(await t.text('.triage [role=status]'), /did not allow saving/);
+    // It keeps every change in memory, so the export it asks for is complete.
+    await t.choose('#triage-status', 'looks_valid'); await page.click(button('Next →')); await t.fill('#triage-note', 'second unsaved');
+    await t.captureExports(); await page.click(button('Export JSON')); const kept2 = JSON.parse((await t.evaluate('saved'))[0][1]).issues.map((row) => row.triage).filter(Boolean);
+    assert.ok(kept2.some((item) => item.note === 'unsaved' && item.status === 'looks_valid') && kept2.some((item) => item.note === 'second unsaved'));
   },
 
   async compare(page, t) {
@@ -200,13 +232,24 @@ const groups = {
   },
 
   async saved(page, t) {
-    await page.goto('#module1'); assert.equal(await t.rows(), 58); assert.equal(await t.evaluate(`${one('#data-problems')}.hidden`), true);
-    const bad = await t.evaluate(`(()=>{const bad=[];document.querySelector('.candidate-link').click();for(let i=0;i<58;i++){const row=moduleOneRows[i],text=document.querySelector('#asset-detail').textContent;
-      if(![row.path,row.cwe,row.id,displayStatus(row.verification_status),'b5fc307f3e5f875809b095b771108ef342a33724'].every(x=>text.includes(x))||/undefined|\\bnull\\b|NaN|Module I/.test(text))bad.push(row.id);
+    // Nothing on the first screen claims that every issue was reviewed, and a search says where it looked.
+    await page.goto('#findings'); assert.match(await t.text('.view-guide'), /5 of 58 checks did not finish/);
+    await page.click(area('API gateway')); await t.fill('#asset-search', 'sql'); assert.match(await t.text('.empty'), /API gateway/); await page.click(button('Search all areas')); await sleep(100); assert.ok(await t.evaluate("document.querySelectorAll('.asset-node').length") > 0); assert.equal(await t.evaluate(`${one('#asset-search')}.value`), 'sql');
+    // Attack paths: names only for issues in this scan, official IDs for the rest, and labels that can be read.
+    for (const width of [1366, 1008, 683]) {
+      await page.resize(width, 900); await page.goto('#vuln');
+      const graph = await t.evaluate(`(()=>{const boxes=[...document.querySelectorAll('#graph-view text')].map(e=>[e.textContent,e.getBoundingClientRect()]),hit=[];boxes.forEach(([a,p],i)=>boxes.slice(i+1).forEach(([b,q])=>{if(p.left<q.right-2&&q.left<p.right-2&&p.top<q.bottom-3&&q.top<p.bottom-3)hit.push(a+' / '+b)}));const texts=[...document.querySelectorAll('#graph-view text')];document.querySelectorAll('#graph-view circle').forEach(c=>{const q=c.getBoundingClientRect();texts.forEach(e=>{const p=e.getBoundingClientRect();if(!/^(CWE|CAPEC|API)/.test(e.textContent)&&e.parentNode!==c.parentNode&&p.left<q.right-2&&q.left<p.right-2&&p.top<q.bottom-3&&q.top<p.bottom-3)hit.push(e.textContent+' covers a dot')})});const svg=document.querySelector('#graph-view').getBoundingClientRect(),frame=document.querySelector('.graph-scroll');
+        return {hit,cut:boxes.filter(([,p])=>p.left<svg.left-1||p.right>svg.right+1).map(([a])=>a),wide:frame.scrollWidth-frame.clientWidth,names:boxes.map(([a])=>a)}})()`);
+      assert.deepEqual([graph.hit, graph.cut], [[], []], `labels at ${width}`); if (width > 700) assert.ok(graph.wide <= 0, 'the drawing fits its frame');
+      assert.ok(graph.names.includes('CWE-441') && new Set(graph.names).size === graph.names.length);
+    }
+    await page.resize(1366, 900); await page.goto('#module1'); assert.equal(await t.rows(), 58); assert.equal(await t.evaluate(`${one('#data-problems')}.hidden`), true);
+    const bad = await t.evaluate(`(()=>{const bad=[];document.querySelector('.candidate-link').click();for(let i=0;i<58;i++){const text=document.querySelector('#asset-detail').textContent,row=moduleOneRows.find(r=>text.includes(r.id)),again=document.querySelector('#asset-detail').textContent;
+      if(![row.path,row.cwe,row.id,displayStatus(row.verification_status),'b5fc307f3e5f875809b095b771108ef342a33724'].every(x=>text.includes(x))||/undefined|\\bnull\\b|NaN|Module I|typed review|E#|C0000|\\b[AES]\\d{6}/.test(text))bad.push(row.id);
       const own=row.coverage_warnings.filter(w=>{const m=/^\\[([^\\]]*)\\]/.exec(w);return !m||m[1]==='services/'+row.service||m[1].startsWith('services/'+row.service+'/')}).length;
       if(own&&!text.includes('('+own+')'))bad.push('warnings '+row.id);[...document.querySelectorAll('.pager button')][1].click()}return bad})()`);
     assert.deepEqual(bad, []);
-    const totals = await t.evaluate(`(()=>{let files=0,issues=0;location.hash='#findings';return new Promise(r=>setTimeout(()=>{[...document.querySelectorAll('#services button')].slice(1).forEach(s=>{s.click();document.querySelectorAll('.asset-node').forEach(b=>{b.click();files++;issues+=[...document.querySelectorAll('#asset-detail button')].filter(x=>x.textContent==='Triage in review queue').length})});r([files,issues])},200))})()`);
+    const totals = await t.evaluate(`(()=>{let files=0,issues=0;location.hash='#findings';return new Promise(r=>setTimeout(()=>{[0].forEach(()=>{document.querySelectorAll('.asset-node').forEach(b=>{b.click();files++;issues+=[...document.querySelectorAll('#asset-detail button')].filter(x=>x.textContent==='Triage in review queue').length})});r([files,issues])},200))})()`);
     assert.deepEqual(totals, [15, 24]);
     await page.goto(`${pathToFileURL(path.join(site, 'index.html')).href}#module1?area=web`); const count = await t.rows(); assert.equal(count, 13);
     await page.click(one('.candidate-link')); await page.reload(); assert.notEqual(await t.title(), null, 'opening the file directly also keeps its place');
@@ -225,8 +268,20 @@ for (const widths of [[1920, 1366, 1280], [1008, 768], [601, 390, 320]]) {
           if(innerWidth>600&&document.documentElement.scrollHeight>innerHeight)out.push('page scroll');
           const item=document.querySelector('.asset-node,.candidate-link,#graph-view g');if(item){item.dispatchEvent(new MouseEvent('click'));const p=box('#asset-detail');if(p.left<0||p.right>innerWidth||p.top<0||p.bottom>innerHeight+1)out.push('panel off screen');
             const wide=[...document.querySelectorAll('#asset-detail *')].find(e=>e.getBoundingClientRect().right>p.right+1);if(wide)out.push('panel content cut off: '+wide.tagName)}
+          const table=document.querySelector('.module-table');if(table&&table.scrollWidth>table.parentElement.clientWidth)out.push('table cut off');
           for(const cell of document.querySelectorAll('.module-table td'))if(cell.scrollWidth>cell.clientWidth+1){out.push('cell cut off');break}
           return out})()`)).map((problem) => `${width} ${view}: ${problem}`));
+      }
+      if (width === 1280) {
+        // Widths between those above, with the longest pill on every row, and a short window (200% zoom).
+        await page.show('#module1'); await t.evaluate("run.rows.forEach(row=>{triage[row.id]={status:'needs_info',note:'',lines:''}})");
+        for (const [w, h] of [[1400, 900], [1366, 900], [1280, 900], [1100, 900], [1010, 900], [880, 900], [800, 900], [700, 900], [683, 384], [640, 400], [1100, 500]]) for (const open of [false, true]) {
+          await page.resize(w, h); await t.evaluate(`drawMap();${open}&&document.querySelector('.candidate-link').click()`);
+          problems.push(...(await t.evaluate(`(()=>{const out=[],table=document.querySelector('.module-table'),map=document.querySelector('#asset-map').getBoundingClientRect(),panel=document.querySelector('#asset-detail');
+            if(table.scrollWidth>table.parentElement.clientWidth)out.push('table cut off');if(document.documentElement.scrollWidth>innerWidth)out.push('sideways scroll');if(map.height<200)out.push('results are only '+map.height+' px high');
+            if(!panel.hidden){const p=panel.getBoundingClientRect();if(p.height<200||p.bottom>innerHeight+1||p.right>innerWidth)out.push('details panel does not fit')}return out})()`)).map((problem) => `${w}x${h} ${open ? 'open' : 'closed'}: ${problem}`));
+        }
+        await page.resize(width, 900); await page.goto();
       }
       // Switching views after scrolling always starts at the top.
       problems.push(...await t.evaluate(`(async()=>{const V=${JSON.stringify(VIEWS)},m=document.querySelector('#asset-map'),out=[],wait=()=>new Promise(r=>setTimeout(r,25));for(const a of V)for(const b of V){document.querySelector('[data-view='+a+']').click();await wait();m.scrollTop=150;document.querySelector('[data-view='+b+']').click();await wait();if(m.scrollTop)out.push('${width} '+a+' to '+b+' stays scrolled')}return out})()`));

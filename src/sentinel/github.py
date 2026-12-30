@@ -23,6 +23,59 @@ class AcquiredRepository:
     commit_sha: str
     local_root: Path
     warnings: tuple[str, ...] = ()
+    # Files that are in the repository but not in the local copy. The scan never saw them.
+    omitted: tuple[str, ...] = ()
+
+
+class _SnapshotWriter:
+    """Write repository files, and remember each one this computer cannot store."""
+
+    def __init__(self, root: Path) -> None:
+        self.root = root.resolve()
+        self.too_large: list[str] = []
+        self.unwritable: list[str] = []
+        self.same_name: list[str] = []
+        self._first: dict[str, str] = {}
+
+    def write(self, relative: PurePosixPath, content: bytes) -> None:
+        name = relative.as_posix()
+        if os.name == "nt" and any(_WINDOWS_UNSAFE.search(part) for part in relative.parts):
+            self.unwritable.append(name)
+            return
+        target = self.root / relative
+        if not target.resolve().is_relative_to(self.root):
+            raise GitHubAcquisitionError("repository path escapes snapshot")
+        first = self._first.setdefault(name.casefold(), name)
+        try:
+            # Windows and macOS treat "Views.py" and "views.py" as one file. Names are compared as
+            # text, because on Windows the two paths also count as equal.
+            earlier = self.root / first
+            if first != name and target.exists() and earlier.samefile(target):
+                self.same_name.append(name)
+                return
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(content)
+        except OSError:
+            self.unwritable.append(name)
+
+    def omitted(self) -> tuple[str, ...]:
+        rows = (
+            ("larger than the size limit, so not downloaded", self.too_large),
+            ("names this computer cannot store, so not scanned", self.unwritable),
+            ("names that differ only by case from another file, so not scanned", self.same_name),
+        )
+        return tuple(
+            f"{what}: {', '.join(paths[:10])}"
+            + (f" and {len(paths) - 10} more" if len(paths) > 10 else "")
+            for what, paths in rows
+            if paths
+        )
+
+
+# Characters, endings and device names that Windows rejects or silently changes.
+_WINDOWS_UNSAFE = re.compile(
+    r"[<>:\"|?*\\\x00-\x1f]|[. ]$|^(?:con|prn|aux|nul|com\d|lpt\d)(?:\.|$)", re.I
+)
 
 
 def parse_github_url(url: str) -> tuple[str, str]:
@@ -34,7 +87,7 @@ def parse_github_url(url: str) -> tuple[str, str]:
         r"https://github\.com/(?P<owner>[A-Za-z0-9_.-]+)/(?P<repo>[A-Za-z0-9_.-]+?)(?:\.git)?/?",
         canonical,
     )
-    if not match:
+    if not match or {match["owner"], match["repo"]} & {".", ".."}:
         raise ValueError("only canonical public github.com repository URLs are accepted")
     return match.group("owner"), match.group("repo")
 
@@ -92,10 +145,12 @@ class PublicGitHubAcquirer:
             raise GitHubAcquisitionError("repository file count exceeds acquisition policy")
         destination = self.cache_root / owner / repo / commit_sha
         destination.mkdir(parents=True, exist_ok=True)
+        writer = _SnapshotWriter(destination)
         total = 0
         for entry in blobs:
             size = int(entry.get("size") or 0)
             if size > self.max_file_bytes:
+                writer.too_large.append(str(entry["path"]))
                 continue
             total += size
             if total > self.max_total_bytes:
@@ -109,19 +164,15 @@ class PublicGitHubAcquirer:
             except ValueError as exc:
                 raise GitHubAcquisitionError("GitHub returned malformed base64 blob data") from exc
             if len(content) > self.max_file_bytes:
+                writer.too_large.append(str(entry["path"]))
                 continue
-            target = destination / PurePosixPath(entry["path"])
-            resolved = target.resolve()
-            try:
-                resolved.relative_to(destination.resolve())
-            except ValueError as exc:
-                raise GitHubAcquisitionError("GitHub tree path escapes snapshot") from exc
-            resolved.parent.mkdir(parents=True, exist_ok=True)
-            resolved.write_bytes(content)
+            writer.write(PurePosixPath(entry["path"]), content)
         warnings = (
             ("recursive tree was truncated; bounded subtree traversal used",) if truncated else ()
         )
-        return AcquiredRepository(owner, repo, commit_sha, destination, warnings)
+        return AcquiredRepository(
+            owner, repo, commit_sha, destination, warnings, omitted=writer.omitted()
+        )
 
     def _get(self, path: str) -> dict[str, Any]:
         response = self.client.get(f"https://api.github.com{path}")
@@ -187,7 +238,7 @@ class PinnedGitHubArchiveAcquirer:
         archive = destination.parent / f".{commit_sha}.tar.gz"
         self._download(owner, repo, commit_sha, archive)
         try:
-            self._extract(archive, destination)
+            omitted = self._extract(archive, destination)
         finally:
             archive.unlink(missing_ok=True)
         return AcquiredRepository(
@@ -196,11 +247,14 @@ class PinnedGitHubArchiveAcquirer:
             commit_sha=commit_sha,
             local_root=destination,
             warnings=("repository acquired from a commit-pinned codeload archive",),
+            omitted=omitted,
         )
 
     def _resolve_commit(self, owner: str, repo: str, ref: str) -> str:
         if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._/-]{0,255}", ref):
             raise GitHubAcquisitionError("Git reference is outside the accepted syntax")
+        if re.fullmatch(r"[0-9a-f]{40}", ref):
+            return ref  # already pinned, for example to repeat an earlier scan
         remote = f"https://github.com/{owner}/{repo}.git"
         patterns = (
             ("HEAD",)
@@ -256,8 +310,8 @@ class PinnedGitHubArchiveAcquirer:
                         )
                     handle.write(chunk)
 
-    def _extract(self, archive: Path, destination: Path) -> None:
-        destination_root = destination.resolve()
+    def _extract(self, archive: Path, destination: Path) -> tuple[str, ...]:
+        writer = _SnapshotWriter(destination)
         file_count = 0
         total_bytes = 0
         with tarfile.open(archive, mode="r:gz") as bundle:
@@ -274,20 +328,17 @@ class PinnedGitHubArchiveAcquirer:
                 if file_count > self.max_files:
                     raise GitHubAcquisitionError("repository file count exceeds acquisition policy")
                 if member.size > self.max_file_bytes:
+                    writer.too_large.append(relative.as_posix())
                     continue
                 total_bytes += member.size
                 if total_bytes > self.max_total_bytes:
                     raise GitHubAcquisitionError("repository byte size exceeds acquisition policy")
-                target = (destination_root / relative).resolve()
-                try:
-                    target.relative_to(destination_root)
-                except ValueError as exc:
-                    raise GitHubAcquisitionError("archive path escapes snapshot") from exc
                 source = bundle.extractfile(member)
                 if source is None:
                     raise GitHubAcquisitionError("archive regular file could not be read")
                 content = source.read(self.max_file_bytes + 1)
                 if len(content) > self.max_file_bytes:
+                    writer.too_large.append(relative.as_posix())
                     continue
-                target.parent.mkdir(parents=True, exist_ok=True)
-                target.write_bytes(content)
+                writer.write(relative, content)
+        return writer.omitted()
